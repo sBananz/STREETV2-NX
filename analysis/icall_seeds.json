@@ -1,0 +1,1018 @@
+[
+ {
+  "start": "0x00180C50",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001CAD95",
+  "observed": true,
+  "note": "PsCreateSystemThreadEx StartContext1 observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001CAEAD",
+  "observed": true,
+  "note": "PsCreateSystemThreadEx StartContext1 observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x0022559D",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x002269B3",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001A72E0",
+  "observed": true,
+  "note": "PsCreateSystemThreadEx StartContext1 observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001A9010",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001ED9D0",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x002099C0",
+  "observed": true,
+  "note": "KeConnectInterrupt service routine observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x002298A2",
+  "observed": true,
+  "note": "KeConnectInterrupt service routine observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001580C0",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x00168770",
+  "note": "fptr_seeds --strict: address stored at 0x00168B4D, function boundary in .text"
+ },
+ {
+  "start": "0x0018A550",
+  "note": "fptr_seeds --strict: address stored at 0x0018A09D, function boundary in .text"
+ },
+ {
+  "start": "0x00196F50",
+  "note": "fptr_seeds --strict: address stored at 0x00193A8C, function boundary in .text"
+ },
+ {
+  "start": "0x001973E0",
+  "note": "fptr_seeds --strict: address stored at 0x00193A09, function boundary in .text"
+ },
+ {
+  "start": "0x00197620",
+  "note": "fptr_seeds --strict: address stored at 0x00193A00, function boundary in .text"
+ },
+ {
+  "start": "0x00198C10",
+  "note": "fptr_seeds --strict: address stored at 0x00193A73, function boundary in .text"
+ },
+ {
+  "start": "0x00198ED0",
+  "note": "fptr_seeds --strict: address stored at 0x00193A6E, function boundary in .text"
+ },
+ {
+  "start": "0x001A1F10",
+  "note": "fptr_seeds --strict: address stored at 0x00193A41, function boundary in .text"
+ },
+ {
+  "start": "0x001A8830",
+  "note": "fptr_seeds --strict: address stored at 0x001A8AC7, function boundary in .text"
+ },
+ {
+  "start": "0x001B0A20",
+  "note": "fptr_seeds --strict: address stored at 0x001B134A, function boundary in .text"
+ },
+ {
+  "start": "0x001B8D10",
+  "note": "fptr_seeds --strict: address stored at 0x001B83E9, function boundary in .text"
+ },
+ {
+  "start": "0x001B8EA0",
+  "note": "fptr_seeds --strict: address stored at 0x001B8271, function boundary in .text"
+ },
+ {
+  "start": "0x001B9C40",
+  "note": "fptr_seeds --strict: address stored at 0x001B9E5C, function boundary in .text"
+ },
+ {
+  "start": "0x001B9EF0",
+  "note": "fptr_seeds --strict: address stored at 0x001BA00C, function boundary in .text"
+ },
+ {
+  "start": "0x001B9FD0",
+  "note": "fptr_seeds --strict: address stored at 0x001BA005, function boundary in .text"
+ },
+ {
+  "start": "0x001BA3E0",
+  "note": "fptr_seeds --strict: address stored at 0x001BA4A8, function boundary in .text"
+ },
+ {
+  "start": "0x001BABC0",
+  "note": "fptr_seeds --strict: address stored at 0x001BAD0A, function boundary in .text"
+ },
+ {
+  "start": "0x001BAE50",
+  "note": "fptr_seeds --strict: address stored at 0x001BAFD0, function boundary in .text"
+ },
+ {
+  "start": "0x001BAF90",
+  "note": "fptr_seeds --strict: address stored at 0x001BAFD6, function boundary in .text"
+ },
+ {
+  "start": "0x001BB060",
+  "note": "fptr_seeds --strict: address stored at 0x001BB20B, function boundary in .text"
+ },
+ {
+  "start": "0x001BB3A0",
+  "note": "fptr_seeds --strict: address stored at 0x001BB48A, function boundary in .text"
+ },
+ {
+  "start": "0x000EAE60",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001519A0",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x00154A10",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001AEE00",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001AF010",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001B0E10",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001B2B00",
+  "observed": true,
+  "note": "PsCreateSystemThreadEx StartContext1 observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x0021E9FB",
+  "observed": true,
+  "note": "KeConnectInterrupt service routine observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x0022368D",
+  "observed": true,
+  "note": "KeConnectInterrupt service routine observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x00226097",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x00014A50",
+  "note": "fptr_seeds --strict: address stored at 0x0022B1A4, function boundary in .text"
+ },
+ {
+  "start": "0x00017940",
+  "note": "fptr_seeds --strict: address stored at 0x0022B3D0, function boundary in .text"
+ },
+ {
+  "start": "0x00019B80",
+  "note": "fptr_seeds --strict: address stored at 0x0022B684, function boundary in .text"
+ },
+ {
+  "start": "0x0001A8C0",
+  "note": "fptr_seeds --strict: address stored at 0x0022B764, function boundary in .text"
+ },
+ {
+  "start": "0x0001E710",
+  "note": "fptr_seeds --strict: address stored at 0x0022B9E0, function boundary in .text"
+ },
+ {
+  "start": "0x0001EB70",
+  "note": "fptr_seeds --strict: address stored at 0x0022BA6C, function boundary in .text"
+ },
+ {
+  "start": "0x00022580",
+  "note": "fptr_seeds --strict: address stored at 0x0022BFE0, function boundary in .text"
+ },
+ {
+  "start": "0x00024BE0",
+  "note": "fptr_seeds --strict: address stored at 0x0022BDEC, function boundary in .text"
+ },
+ {
+  "start": "0x00026440",
+  "note": "fptr_seeds --strict: address stored at 0x0022F968, function boundary in .text"
+ },
+ {
+  "start": "0x000278A0",
+  "note": "fptr_seeds --strict: address stored at 0x0022C08C, function boundary in .text"
+ },
+ {
+  "start": "0x00029010",
+  "note": "fptr_seeds --strict: address stored at 0x0022BE04, function boundary in .text"
+ },
+ {
+  "start": "0x00029250",
+  "note": "fptr_seeds --strict: address stored at 0x0022C0BC, function boundary in .text"
+ },
+ {
+  "start": "0x0002ABD0",
+  "note": "fptr_seeds --strict: address stored at 0x0022C1A8, function boundary in .text"
+ },
+ {
+  "start": "0x0002AF10",
+  "note": "fptr_seeds --strict: address stored at 0x0022F904, function boundary in .text"
+ },
+ {
+  "start": "0x0002B7B0",
+  "note": "fptr_seeds --strict: address stored at 0x0022C230, function boundary in .text"
+ },
+ {
+  "start": "0x00037380",
+  "note": "fptr_seeds --strict: address stored at 0x0022E0DC, function boundary in .text"
+ },
+ {
+  "start": "0x000391E0",
+  "note": "fptr_seeds --strict: address stored at 0x0022C4FC, function boundary in .text"
+ },
+ {
+  "start": "0x0006D620",
+  "note": "fptr_seeds --strict: address stored at 0x0022F848, function boundary in .text"
+ },
+ {
+  "start": "0x0006D6E0",
+  "note": "fptr_seeds --strict: address stored at 0x0022F794, function boundary in .text"
+ },
+ {
+  "start": "0x0006E5F0",
+  "note": "fptr_seeds --strict: address stored at 0x0022F760, function boundary in .text"
+ },
+ {
+  "start": "0x0006F160",
+  "note": "fptr_seeds --strict: address stored at 0x0022F78C, function boundary in .text"
+ },
+ {
+  "start": "0x00076770",
+  "note": "fptr_seeds --strict: address stored at 0x0027A0A0, function boundary in .text"
+ },
+ {
+  "start": "0x00076850",
+  "note": "fptr_seeds --strict: address stored at 0x0027A0A4, function boundary in .text"
+ },
+ {
+  "start": "0x00076930",
+  "note": "fptr_seeds --strict: address stored at 0x0027A0AC, function boundary in .text"
+ },
+ {
+  "start": "0x000B5D50",
+  "note": "fptr_seeds --strict: address stored at 0x0023ADFC, function boundary in .text"
+ },
+ {
+  "start": "0x000C3990",
+  "note": "fptr_seeds --strict: address stored at 0x0023C57C, function boundary in .text"
+ },
+ {
+  "start": "0x000C3AF0",
+  "note": "fptr_seeds --strict: address stored at 0x0023C5A0, function boundary in .text"
+ },
+ {
+  "start": "0x000CC9E0",
+  "note": "fptr_seeds --strict: address stored at 0x0023D444, function boundary in .text"
+ },
+ {
+  "start": "0x000CDF90",
+  "note": "fptr_seeds --strict: address stored at 0x0023D984, function boundary in .text"
+ },
+ {
+  "start": "0x000CF200",
+  "note": "fptr_seeds --strict: address stored at 0x0023DBFC, function boundary in .text"
+ },
+ {
+  "start": "0x000D4080",
+  "note": "fptr_seeds --strict: address stored at 0x0023E394, function boundary in .text"
+ },
+ {
+  "start": "0x000D4CE0",
+  "note": "fptr_seeds --strict: address stored at 0x0023E46C, function boundary in .text"
+ },
+ {
+  "start": "0x000D7C80",
+  "note": "fptr_seeds --strict: address stored at 0x0023E8CC, function boundary in .text"
+ },
+ {
+  "start": "0x000DADD0",
+  "note": "fptr_seeds --strict: address stored at 0x0023EE98, function boundary in .text"
+ },
+ {
+  "start": "0x000DEBB0",
+  "note": "fptr_seeds --strict: address stored at 0x0023F48C, function boundary in .text"
+ },
+ {
+  "start": "0x000E2040",
+  "note": "fptr_seeds --strict: address stored at 0x0023F98C, function boundary in .text"
+ },
+ {
+  "start": "0x000E5A70",
+  "note": "fptr_seeds --strict: address stored at 0x0023FD7C, function boundary in .text"
+ },
+ {
+  "start": "0x000E9CA0",
+  "note": "fptr_seeds --strict: address stored at 0x0023FD8C, function boundary in .text"
+ },
+ {
+  "start": "0x000F8C50",
+  "note": "fptr_seeds --strict: address stored at 0x00241D80, function boundary in .text"
+ },
+ {
+  "start": "0x000F9FA0",
+  "note": "fptr_seeds --strict: address stored at 0x002420C4, function boundary in .text"
+ },
+ {
+  "start": "0x000FA640",
+  "note": "fptr_seeds --strict: address stored at 0x002422C4, function boundary in .text"
+ },
+ {
+  "start": "0x000FCB50",
+  "note": "fptr_seeds --strict: address stored at 0x002424F4, function boundary in .text"
+ },
+ {
+  "start": "0x000FDBB0",
+  "note": "fptr_seeds --strict: address stored at 0x0024267C, function boundary in .text"
+ },
+ {
+  "start": "0x000FDD90",
+  "note": "fptr_seeds --strict: address stored at 0x002426EC, function boundary in .text"
+ },
+ {
+  "start": "0x001073D0",
+  "note": "fptr_seeds --strict: address stored at 0x00243180, function boundary in .text"
+ },
+ {
+  "start": "0x00108AE0",
+  "note": "fptr_seeds --strict: address stored at 0x00243440, function boundary in .text"
+ },
+ {
+  "start": "0x00108F40",
+  "note": "fptr_seeds --strict: address stored at 0x00243590, function boundary in .text"
+ },
+ {
+  "start": "0x0010B350",
+  "note": "fptr_seeds --strict: address stored at 0x00243CC8, function boundary in .text"
+ },
+ {
+  "start": "0x0010B4E0",
+  "note": "fptr_seeds --strict: address stored at 0x00243D08, function boundary in .text"
+ },
+ {
+  "start": "0x001103F0",
+  "note": "fptr_seeds --strict: address stored at 0x00246204, function boundary in .text"
+ },
+ {
+  "start": "0x00113CF0",
+  "note": "fptr_seeds --strict: address stored at 0x00246484, function boundary in .text"
+ },
+ {
+  "start": "0x00114390",
+  "note": "fptr_seeds --strict: address stored at 0x0024664C, function boundary in .text"
+ },
+ {
+  "start": "0x00114B10",
+  "note": "fptr_seeds --strict: address stored at 0x0024682C, function boundary in .text"
+ },
+ {
+  "start": "0x00116FE0",
+  "note": "fptr_seeds --strict: address stored at 0x00246BD4, function boundary in .text"
+ },
+ {
+  "start": "0x001172F0",
+  "note": "fptr_seeds --strict: address stored at 0x00246BA0, function boundary in .text"
+ },
+ {
+  "start": "0x0011B120",
+  "note": "fptr_seeds --strict: address stored at 0x00247208, function boundary in .text"
+ },
+ {
+  "start": "0x0011B850",
+  "note": "fptr_seeds --strict: address stored at 0x0024735C, function boundary in .text"
+ },
+ {
+  "start": "0x0011BF50",
+  "note": "fptr_seeds --strict: address stored at 0x00247418, function boundary in .text"
+ },
+ {
+  "start": "0x0011C110",
+  "note": "fptr_seeds --strict: address stored at 0x00247458, function boundary in .text"
+ },
+ {
+  "start": "0x001207E0",
+  "note": "fptr_seeds --strict: address stored at 0x00247D2C, function boundary in .text"
+ },
+ {
+  "start": "0x00120AF0",
+  "note": "fptr_seeds --strict: address stored at 0x00247CE0, function boundary in .text"
+ },
+ {
+  "start": "0x001232B0",
+  "note": "fptr_seeds --strict: address stored at 0x00247EC4, function boundary in .text"
+ },
+ {
+  "start": "0x00123F10",
+  "note": "fptr_seeds --strict: address stored at 0x00247FC4, function boundary in .text"
+ },
+ {
+  "start": "0x00124530",
+  "note": "fptr_seeds --strict: address stored at 0x0024814C, function boundary in .text"
+ },
+ {
+  "start": "0x00124FF0",
+  "note": "fptr_seeds --strict: address stored at 0x0024833C, function boundary in .text"
+ },
+ {
+  "start": "0x00126340",
+  "note": "fptr_seeds --strict: address stored at 0x00248EA8, function boundary in .text"
+ },
+ {
+  "start": "0x00126740",
+  "note": "fptr_seeds --strict: address stored at 0x00248ED0, function boundary in .text"
+ },
+ {
+  "start": "0x00132EC0",
+  "note": "fptr_seeds --strict: address stored at 0x00249BC8, function boundary in .text"
+ },
+ {
+  "start": "0x00134E70",
+  "note": "fptr_seeds --strict: address stored at 0x00249F1C, function boundary in .text"
+ },
+ {
+  "start": "0x00136770",
+  "note": "fptr_seeds --strict: address stored at 0x0024A1CC, function boundary in .text"
+ },
+ {
+  "start": "0x00139A10",
+  "note": "fptr_seeds --strict: address stored at 0x0024A3C4, function boundary in .text"
+ },
+ {
+  "start": "0x0013FBE0",
+  "note": "fptr_seeds --strict: address stored at 0x0024A7C4, function boundary in .text"
+ },
+ {
+  "start": "0x001420C0",
+  "note": "fptr_seeds --strict: address stored at 0x0024AD44, function boundary in .text"
+ },
+ {
+  "start": "0x00143B60",
+  "note": "fptr_seeds --strict: address stored at 0x0024AFE4, function boundary in .text"
+ },
+ {
+  "start": "0x00144280",
+  "note": "fptr_seeds --strict: address stored at 0x0024B12C, function boundary in .text"
+ },
+ {
+  "start": "0x00148560",
+  "note": "fptr_seeds --strict: address stored at 0x0024B5E0, function boundary in .text"
+ },
+ {
+  "start": "0x001620C0",
+  "note": "fptr_seeds --strict: address stored at 0x0024CF38, function boundary in .text"
+ },
+ {
+  "start": "0x00165B70",
+  "note": "fptr_seeds --strict: address stored at 0x0024D65C, function boundary in .text"
+ },
+ {
+  "start": "0x00169240",
+  "note": "fptr_seeds --strict: address stored at 0x0024D968, function boundary in .text"
+ },
+ {
+  "start": "0x001773F0",
+  "note": "fptr_seeds --strict: address stored at 0x0024E520, function boundary in .text"
+ },
+ {
+  "start": "0x00177A00",
+  "note": "fptr_seeds --strict: address stored at 0x0024E564, function boundary in .text"
+ },
+ {
+  "start": "0x001911A0",
+  "note": "fptr_seeds --strict: address stored at 0x0024F9F4, function boundary in .text"
+ },
+ {
+  "start": "0x00192690",
+  "note": "fptr_seeds --strict: address stored at 0x0024FA44, function boundary in .text"
+ },
+ {
+  "start": "0x00192830",
+  "note": "fptr_seeds --strict: address stored at 0x0024FA4C, function boundary in .text"
+ },
+ {
+  "start": "0x001A2D50",
+  "note": "fptr_seeds --strict: address stored at 0x002B801C, function boundary in .text"
+ },
+ {
+  "start": "0x001AE5D0",
+  "note": "fptr_seeds --strict: address stored at 0x002BBCE0, function boundary in .text"
+ },
+ {
+  "start": "0x001A2A50",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001AF710",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001B6A20",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x0001D810",
+  "note": "fptr_seeds --strict: address stored at 0x0022B9D4, function boundary in .text"
+ },
+ {
+  "start": "0x0006C830",
+  "note": "fptr_seeds --strict: address stored at 0x0022F850, function boundary in .text"
+ },
+ {
+  "start": "0x0006CA60",
+  "note": "fptr_seeds --strict: address stored at 0x0022F778, function boundary in .text"
+ },
+ {
+  "start": "0x0006CC60",
+  "note": "fptr_seeds --strict: address stored at 0x0022F854, function boundary in .text"
+ },
+ {
+  "start": "0x0006CFB0",
+  "note": "fptr_seeds --strict: address stored at 0x0022F758, function boundary in .text"
+ },
+ {
+  "start": "0x000E1540",
+  "note": "fptr_seeds --strict: address stored at 0x0023F990, function boundary in .text"
+ },
+ {
+  "start": "0x00103D10",
+  "note": "fptr_seeds --strict: address stored at 0x00242C64, function boundary in .text"
+ },
+ {
+  "start": "0x00104930",
+  "note": "fptr_seeds --strict: address stored at 0x00242EE4, function boundary in .text"
+ },
+ {
+  "start": "0x00108490",
+  "note": "fptr_seeds --strict: address stored at 0x00243354, function boundary in .text"
+ },
+ {
+  "start": "0x001086A0",
+  "note": "fptr_seeds --strict: address stored at 0x00243358, function boundary in .text"
+ },
+ {
+  "start": "0x00108790",
+  "note": "fptr_seeds --strict: address stored at 0x0024332C, function boundary in .text"
+ },
+ {
+  "start": "0x001091A0",
+  "note": "fptr_seeds --strict: address stored at 0x002435CC, function boundary in .text"
+ },
+ {
+  "start": "0x001190F0",
+  "note": "fptr_seeds --strict: address stored at 0x00247000, function boundary in .text"
+ },
+ {
+  "start": "0x00177DA0",
+  "note": "fptr_seeds --strict: address stored at 0x0024E560, function boundary in .text"
+ },
+ {
+  "start": "0x0017E900",
+  "note": "fptr_seeds --strict: address stored at 0x0024E9C8, function boundary in .text"
+ },
+ {
+  "start": "0x001ADBE0",
+  "note": "fptr_seeds --strict: address stored at 0x002BBCB8, function boundary in .text"
+ },
+ {
+  "start": "0x001B6A30",
+  "note": "fptr_seeds --strict: address stored at 0x001B6DED, function boundary in .text"
+ },
+ {
+  "start": "0x001BA030",
+  "note": "fptr_seeds --strict: address stored at 0x001BA16C, function boundary in .text"
+ },
+ {
+  "start": "0x00012103",
+  "note": "Tail-jump target of sub_00012090 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000173FF",
+  "note": "Tail-jump target of sub_00017150 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00017414",
+  "note": "Tail-jump target of sub_00017150 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000175C4",
+  "note": "Tail-jump target of sub_000175CC that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00017C30",
+  "note": "Tail-jump target of sub_00017D60 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0001A180",
+  "note": "Tail-jump target of sub_0001A550 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0001C601",
+  "note": "Tail-jump target of sub_0001C4F0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0001CFA0",
+  "note": "Tail-jump target of sub_0001D1A0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0001D677",
+  "note": "Tail-jump target of sub_0001D4F0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0001D69A",
+  "note": "Tail-jump target of sub_0001D4F0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0001FE6C",
+  "note": "Tail-jump target of sub_0001FC90 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00020701",
+  "note": "Tail-jump target of sub_000206D0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00021037",
+  "note": "Tail-jump target of sub_00020FE0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00021D40",
+  "note": "Tail-jump target of sub_00021F90 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00022A0D",
+  "note": "Tail-jump target of sub_00022870 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00022A28",
+  "note": "Tail-jump target of sub_00022870 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00023490",
+  "note": "Tail-jump target of sub_00023780 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00023E93",
+  "note": "Tail-jump target of sub_00023A90 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00024F61",
+  "note": "Tail-jump target of sub_00024DB0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0002500B",
+  "note": "Tail-jump target of sub_00024DB0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00029825",
+  "note": "Tail-jump target of sub_00029420 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00029C3F",
+  "note": "Tail-jump target of sub_00029420 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00037C20",
+  "note": "Tail-jump target of sub_001DBAA8 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00038507",
+  "note": "Tail-jump target of sub_000380D0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0003A40C",
+  "note": "Tail-jump target of sub_0003A250 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0003A41D",
+  "note": "Tail-jump target of sub_0003A250 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0003AA50",
+  "note": "Tail-jump target of sub_001DBAB6 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0003C404",
+  "note": "Tail-jump target of sub_0003C3C0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00066E20",
+  "note": "Tail-jump target of sub_00025690 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000684B0",
+  "note": "Tail-jump target of sub_001DBF48 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000684C0",
+  "note": "Tail-jump target of sub_001DBF61 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0006BCD0",
+  "note": "Tail-jump target of sub_0006BD40 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00072D0C",
+  "note": "Tail-jump target of sub_00072BE0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00073C12",
+  "note": "Tail-jump target of sub_000739D2 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000869F0",
+  "note": "Tail-jump target of sub_001DC468 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0009A810",
+  "note": "Tail-jump target of sub_001DC62B that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0009A840",
+  "note": "Tail-jump target of sub_001DC636 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0009A870",
+  "note": "Tail-jump target of sub_001DC641 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0009BE00",
+  "note": "Tail-jump target of sub_001DC83B that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0009C250",
+  "note": "Tail-jump target of sub_001E12EC that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000AC940",
+  "note": "Tail-jump target of sub_0011A4B0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000B5D44",
+  "note": "Tail-jump target of sub_000B5CF0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000BB560",
+  "note": "Tail-jump target of sub_000BB610 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000BCB40",
+  "note": "Tail-jump target of sub_000BD010 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000BD0E0",
+  "note": "Tail-jump target of sub_000BD660 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000BE250",
+  "note": "Tail-jump target of sub_000BE550 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000C5720",
+  "note": "Tail-jump target of sub_000C4800 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000C57F0",
+  "note": "Tail-jump target of sub_0017D370 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000D5750",
+  "note": "Tail-jump target of sub_001DE9D8 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000D9BA0",
+  "note": "Tail-jump target of sub_00149960 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000F0047",
+  "note": "Tail-jump target of sub_000EFF90 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000F0074",
+  "note": "Tail-jump target of sub_000EFF90 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x000FCB0B",
+  "note": "Tail-jump target of sub_000FCA90 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00106F10",
+  "note": "Tail-jump target of sub_00108A10 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x001074E0",
+  "note": "Tail-jump target of sub_0010A3C0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0010F060",
+  "note": "Tail-jump target of sub_001E14B6 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0010FC80",
+  "note": "Tail-jump target of sub_001E1534 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0011001E",
+  "note": "Tail-jump target of sub_0010FFE0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0011002E",
+  "note": "Tail-jump target of sub_0010FFE0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00115103",
+  "note": "Tail-jump target of sub_001150F0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0011CBD0",
+  "note": "Tail-jump target of sub_0011D070 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0011D432",
+  "note": "Tail-jump target of sub_0011D280 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00129E00",
+  "note": "Tail-jump target of sub_0014BBB0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00129E70",
+  "note": "Tail-jump target of sub_0014BB70 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0012DDC0",
+  "note": "Tail-jump target of sub_0014BB90 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0013F5F0",
+  "note": "Tail-jump target of sub_0013FBA0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00141A30",
+  "note": "Tail-jump target of sub_00141DE0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0014524B",
+  "note": "Tail-jump target of sub_00145070 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00145812",
+  "note": "Tail-jump target of sub_00145660 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0014588F",
+  "note": "Tail-jump target of sub_00145660 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0014EEF0",
+  "note": "Tail-jump target of sub_001E442B that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x001534C0",
+  "note": "Tail-jump target of sub_001E47D6 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00174857",
+  "note": "Tail-jump target of sub_00174630 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0017B710",
+  "note": "Tail-jump target of sub_0017CA80 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0017B780",
+  "note": "Tail-jump target of sub_0017CA80 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0017B7B0",
+  "note": "Tail-jump target of sub_0017CA80 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0017B7E0",
+  "note": "Tail-jump target of sub_0017CA80 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0017C7E0",
+  "note": "Tail-jump target of sub_0017CA80 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0017E402",
+  "note": "Tail-jump target of sub_0017E3D0 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00180A20",
+  "note": "Tail-jump target of sub_00180B70 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00180AA0",
+  "note": "Tail-jump target of sub_00180B70 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x0019AEE0",
+  "note": "Tail-jump target of sub_0019AF00 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x001A08F2",
+  "note": "Tail-jump target of sub_001A0900 that no detected function covers: lifted as an empty stub, so the jump skipped this code (eighteenth boot)."
+ },
+ {
+  "start": "0x00023B3B",
+  "note": "Tail-jump target (jne) of sub_00023A90 that no detected function covers: its continuation was lifted as an empty stub (eighteenth boot)."
+ },
+ {
+  "start": "0x0011FEE0",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x0016AFE0",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x00053A60",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001777A0",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001778C0",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x001B2740",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x000DDB00",
+  "observed": true,
+  "note": "Static code pointer in vtable 0x0023F170 slot 19 (merged into sub_000DDAA0); follows padding/ret and decodes as a prologue. Found by a vtable sweep alongside the 0x001777A0/0x001778C0 match-loop misses (twentieth boot)."
+ },
+ {
+  "start": "0x0010F230",
+  "observed": true,
+  "note": "Static code pointer in vtable 0x00245EE8 slot 24 (not lifted); follows padding/ret and decodes as a prologue. Found by a vtable sweep alongside the 0x001777A0/0x001778C0 match-loop misses (twentieth boot)."
+ },
+ {
+  "start": "0x00122D30",
+  "observed": true,
+  "note": "Static code pointer in vtable 0x00247E00 slot 30 (merged into sub_00122910); follows padding/ret and decodes as a prologue. Found by a vtable sweep alongside the 0x001777A0/0x001778C0 match-loop misses (twentieth boot)."
+ },
+ {
+  "start": "0x001EC1E0",
+  "observed": true,
+  "note": "Static code pointer in function-pointer table 0x00264834 entry 487 (not lifted); follows padding/ret and decodes as a prologue. Found by a vtable sweep alongside the 0x001777A0/0x001778C0 match-loop misses (twentieth boot)."
+ },
+ {
+  "start": "0x002263B5",
+  "observed": true,
+  "note": "Static code pointer in XPP (USB driver) dispatch table 0x00224C3C/0x00224C54 (not lifted); follows padding/ret and decodes as a prologue. Found by a vtable sweep alongside the 0x001777A0/0x001778C0 match-loop misses (twentieth boot)."
+ },
+ {
+  "start": "0x00229151",
+  "observed": true,
+  "note": "Static code pointer in XPP (USB driver) dispatch table 0x00224C84 (not lifted); follows padding/ret and decodes as a prologue. Found by a vtable sweep alongside the 0x001777A0/0x001778C0 match-loop misses (twentieth boot)."
+ }
+]

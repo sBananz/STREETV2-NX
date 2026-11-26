@@ -1,0 +1,281 @@
+#  =====================================================================
+#   NBA Street Vol. 2 for Nintendo Switch (NBASV2NX) -- settings
+#  =====================================================================
+#
+#  One setting per line: NAME=value. A line starting with '#' is ignored,
+#  so to turn a setting on, remove the '#' in front of it.
+#
+#  The values below are the tested defaults: matches at the game's full
+#  50 FPS on the overclock in section 3. You don't need to change anything.
+#
+#  Sections:
+#    1. Controls
+#    2. Picture
+#    3. Performance and clocks
+#    4. Startup and storage
+#    5. Troubleshooting (only if something looks or sounds wrong)
+#    6. Developer tools (frame-rate display, profilers, logging)
+
+
+#  ---------------------------------------------------------------------
+#   1. CONTROLS
+#  ---------------------------------------------------------------------
+
+# Match buttons. 0 = the Xbox layout by position: Switch A = Shoot,
+# B = Pass, Y / X = the two trick buttons. 1 = by Nintendo label instead
+# (Switch A = Xbox A = Pass, B = Shoot).
+#NBASV2NX_PS2_CONTROLS=1
+
+# Menus: A confirm, B back (the Nintendo way). 0 = the Xbox positions in the
+# menus too (B confirm, A back).
+#NBASV2NX_MENU_AB=0
+
+# Shoulders: L, R, ZL and ZR are all turbo, and any two held together trigger
+# the Gamebreaker (Xbox Black + White). 0 = L / R are Black / White and ZL / ZR
+# the turbo triggers, as on the Xbox pad.
+#NBASV2NX_SHOULDER_TURBO=0
+
+# Sticks: the Switch stick's round range is stretched to the Xbox pad's
+# square one, so full diagonals move at full speed (without it, ball
+# handlers sometimes broke into jukes on diagonals). 0 = the raw stick.
+#NBASV2NX_STICK_SQUARE=0
+
+# On-screen button prompts drawn as Switch buttons (A B X Y, ZL ZR, L R
+# sticks, - +), matching the settings above. 0 = the original Xbox icons.
+#NBASV2NX_BUTTON_ICONS=0
+
+# Prompt icons follow the menus (A = Select, B = Back), and the Controller
+# Layout screen swaps its A / B icons to match the match buttons
+# (A = Shoot, B = Pass / Change Players).
+# NBASV2NX_CONTROLS_AB=0: no swap on that screen.
+# NBASV2NX_ICONS_MENU_AB=0: icons by button position everywhere.
+#NBASV2NX_CONTROLS_AB=0
+#NBASV2NX_ICONS_MENU_AB=0
+
+# The controls screen and the Side Select marker show a Switch Pro
+# Controller. 0 = the original Xbox controller. Your own picture: put
+# pro_controller.png (PNG with alpha, 880x656 framing) in
+# sdmc:/switch/nbasv2nx/icons/.
+#NBASV2NX_PRO_CONTROLLER=0
+
+# "Please don't turn off your Nintendo Switch" on the saving screens.
+# 0 = the Xbox wording.
+#NBASV2NX_SWITCH_TEXT=0
+
+
+#  ---------------------------------------------------------------------
+#   2. PICTURE
+#  ---------------------------------------------------------------------
+
+# Widescreen. 1 (default) = 16:9: the game's camera is widened, so players,
+# ball and court keep their shape and you see more of the court.
+# 0 = the original 4:3 with side bars.
+#RECOMP_WIDESCREEN=0
+
+# Menus, frames and the HUD in widescreen. stretch = drawn across the full
+# width; center = kept 4:3 in the middle (some menu panels can look doubled).
+RECOMP_WIDESCREEN_2D=stretch
+
+# Smoothing and texture options (0 = off).
+RECOMP_MSAA=1
+RECOMP_ANISO=0
+RECOMP_HDTEX=0
+RECOMP_CRT=0
+
+# Internal resolution as a factor of the game's 576 lines (default 1.25 =
+# 720 lines, the handheld screen). 1 = 576 lines: softer, and matches gain
+# little from it (they are limited by the CPU, not the GPU).
+#RECOMP_RES=1.25
+
+
+#  ---------------------------------------------------------------------
+#   3. PERFORMANCE AND CLOCKS
+#  ---------------------------------------------------------------------
+
+# Clock speeds in MHz while the game runs (0 = leave the system's).
+# Matches were tested at these values and hold the game's full 50 FPS.
+# The stock clocks (CPU 1020, GPU 384, memory 1331) save battery and heat
+# but are untested: the game counts frames, so if a match drops below
+# 50 FPS it also plays slower.
+NBASV2NX_CPU_MHZ=1785
+NBASV2NX_GPU_MHZ=768
+NBASV2NX_MEM_MHZ=1600
+
+# 1 = use the clocks above even while sys-clk / Horizon OC is running.
+# 0 = let sys-clk's profile decide. (A .nro runs inside whichever game
+# hosts the Homebrew Menu, so a sys-clk profile made for this game never
+# applies.)
+NBASV2NX_CLOCK_FORCE=1
+
+# Frame rate. This is the PAL game: it runs at 50 Hz and counts frames, so
+# 50 frames a second is real speed. The Switch screen is 60 Hz, so every
+# fifth frame shows twice (a slight judder the game itself can't avoid).
+# Experimental, off: 60 Hz (the whole game plays about 20% too fast).
+#   1    = 60 FPS, 20% fast
+#   auto = 60, dropping to 30 when frames run late (half speed at 30)
+#NBASV2NX_60HZ=1
+#RECOMP_PAL60=1
+#RECOMP_VBLANK_HZ=60
+# One frame per vblank (default 50; 0 = uncapped, the menus then run fast).
+#RECOMP_FLIP_HZ=50
+
+
+#  ---------------------------------------------------------------------
+#   4. STARTUP AND STORAGE
+#  ---------------------------------------------------------------------
+
+# Where the game files and the system files live.
+#RECOMP_GAME_DIR=sdmc:/switch/nbasv2nx/game
+#RECOMP_SYSTEM_DIR=sdmc:/switch/nbasv2nx
+
+# Saves (Be a Legend, Create-a-Baller, unlocks, settings) are ordinary files
+# in game/UDATA/45410027/ on the SD card. Back that folder up. This sends
+# them to another folder instead.
+#RECOMP_SAVE_DIR=sdmc:/switch/nbasv2nx/saves
+
+# The emulated Xbox hard disk (Partition0-5.img, about 5.2 GB created at
+# first start). Experimental: cap each image at this many MB (the game
+# still sees the full size).
+#NBASV2NX_PART_MB=64
+
+# Vulkan pipelines are kept in vk_pipeline.cache beside the .nro, so only
+# the first start compiles them. 0 = no cache.
+#NBASV2NX_VK_PIPECACHE=0
+
+
+#  ---------------------------------------------------------------------
+#   5. TROUBLESHOOTING
+#  ---------------------------------------------------------------------
+#  Everything here is tested at its default. Each setting switches one
+#  method to another. Try one if you see a specific problem.
+
+# Black screen or a broken picture: present frames the old way (CPU copy).
+#RECOMP_VK_PRESENT=0
+# Only with RECOMP_VK_PRESENT=0: 0 = a linear copy plus libnx's conversion.
+#RECOMP_FB_TILED=0
+
+# Compressed textures are decoded on the CPU. 1 = sent to the GPU as they
+# are (less CPU work), but every player's eyes turn red -- a known issue.
+#RECOMP_TEX_DXT_NATIVE=1
+# Only with RECOMP_TEX_DXT_NATIVE=1: 1 = only textures whose own smaller
+# levels go down to 4x4 (try it if a distant surface shimmers);
+# MIPCHECK=0 / LOD=0 turn off two checks on the game's smaller levels.
+#RECOMP_TEX_DXT_FULL_CHAIN=1
+#RECOMP_TEX_DXT_MIPCHECK=0
+#RECOMP_TEX_DXT_LOD=0
+
+# A texture shows late or wrong for a moment: hash every texture fully.
+#RECOMP_TEX_SAMPLED_HASH=0
+
+# Geometry looks wrong (stretched or missing shapes):
+#RECOMP_VSH_INDEXED=0
+
+# Crackling music or speech: keep more audio buffered (ms, default 80).
+#RECOMP_APU_STREAM_CUSHION_MS=120
+# Sound buffers of 21 ms queued at the speaker (default 8, 4..12). More
+# absorbs a late frame; each adds 21 ms of delay.
+#NBASV2NX_AUDIO_BUFS=6
+
+# The game's offscreen 640x576 surfaces are drawn on the GPU. 0 = in
+# software (very slow -- only to compare a picture that looks wrong).
+#RECOMP_VKR_LINEAR_RT=0
+
+# GPU work shortcuts (0 = the long way; all give the same result):
+#RECOMP_FETCH_PLAN=0
+#RECOMP_TEX_INFO_CACHE=0
+#RECOMP_TEX_DECODE_FAST=0
+#RECOMP_PB_RUN_BATCH=0
+#RECOMP_PB_METHOD_TABLE=0
+
+# The game's GPU "kick" is answered at once. 1 = the original wait (slower).
+#NBASV2NX_KICK_SPIN=1
+
+# Freed graphics memory is reused 100 ms after the game frees it (without
+# it the menus run out of memory at Team Select). 0 = never reuse.
+#RECOMP_CONTIG_RECLAIM=0
+# Reuse in the general heap too (experimental, off).
+#RECOMP_HEAP_RECLAIM=1
+
+# Delete a file the game leaves empty (0 bytes) when it closes it.
+# Off: the game may keep empty files on purpose.
+#NBASV2NX_DROP_EMPTY_FILES=1
+
+# Renderer: vk (Vulkan, the default) or sw (software -- very slow).
+RECOMP_GPU=vk
+
+
+#  ---------------------------------------------------------------------
+#   6. DEVELOPER TOOLS
+#  ---------------------------------------------------------------------
+#  All off for play. They write to NBASV2NX.log beside the game (the
+#  previous run's is kept as NBASV2NX.prev.log) and cost a little speed.
+
+# Log detail. warn = only warnings and errors (keeps SD card writes down).
+# info = the full trace a bug report needs. debug / trace = more still.
+RECOMP_LOG_LEVEL=warn
+
+# Frame rate and draw count in the top-left corner of the screen.
+#RECOMP_FPS_OVERLAY=1
+# A frame-rate line in the log once a second.
+#XBOX_SHOW_FPS=1
+
+# Per-core / per-thread load (with the overlay: on screen too).
+#NBASV2NX_CPU_STATS=1
+# [SPLIT]: the game thread's main loop per pass, once a second in a match.
+#NBASV2NX_SPLIT_STATS=1
+# Profiler: the busiest game functions in matches, every 10 s. Needs
+# NBASV2NX.sym beside the .nro.
+#NBASV2NX_GUEST_PROF=1
+#NBASV2NX_GUEST_PROF_HZ=500
+#NBASV2NX_GUEST_PROF_SEC=10
+# The Vulkan renderer's and the GPU executor's per-draw costs.
+#RECOMP_VKR_STATS=1
+#RECOMP_EXEC_STATS=1
+# GPU software-method traps, and the ten longest kernel waits each second.
+#RECOMP_SWM_STATS=1
+#RECOMP_WAIT_STATS=1
+
+# Hang report after N seconds without a new frame (default 6; 0 = off).
+#RECOMP_STALL_SECS=6
+# Where the game thread spins when it runs at 100% for 4 s (0 = off).
+#RECOMP_HOTPC=0
+
+# Every save-file access, even at warn.
+#RECOMP_SAVE_TRACE=1
+# Pad input: [PAD] button changes, [XINPUT] the game's own pad calls (4000
+# lines at most; clicking both sticks then samples the game thread), USB.
+#RECOMP_PAD_LOG=1
+#RECOMP_XINPUT_LOG=1
+#RECOMP_USB_STATS=1
+#RECOMP_OHCI_EARLY_IRQ=1
+# Button-icon picks, one [ICONSPR] line per different call.
+#NBASV2NX_ICON_TRACE=1
+
+# Audio: mixbin levels, queue depth, filters, per-sound lines and .wav dumps
+# (the dumps make the sound stutter), the old hard clamp.
+#RECOMP_APU_LEVEL=1
+#RECOMP_APU_BINS=1
+#RECOMP_APU_NO_LPF=1
+#RECOMP_APU_VOICE_LOG=1
+#RECOMP_APU_DUMP=8
+#RECOMP_APU_HARDCLIP=1
+
+# Kernel: trace length, and which call changes a guest dword.
+#RECOMP_KERNEL_LOG_BUDGET=2000
+#RECOMP_KERNEL_WATCH=0x002114CC
+#RECOMP_KERNEL_WATCH_ALL=1
+
+# Compressed textures: keep those under N texels decoded, and dump the
+# first small ones to texdump/ (only with RECOMP_TEX_DXT_NATIVE=1).
+#RECOMP_TEX_DXT_NATIVE_MIN=4096
+#RECOMP_TEX_DXT_DUMP=1
+
+# Threads: 0 keeps everything on core 0 / at the lowest priority.
+#NBASV2NX_CORES=0
+#NBASV2NX_CORE_PIN=1
+#NBASV2NX_CORE_OTHERS=0x6
+#NBASV2NX_HOST_PRIO=0
+#NBASV2NX_AUDIO_PRIO=0x2B
+# GPU executor polling (microseconds).
+#RECOMP_ACK_POLL_US=20
+#RECOMP_EXEC_IDLE_US=50

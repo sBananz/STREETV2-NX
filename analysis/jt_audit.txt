@@ -1,0 +1,15 @@
+jt_audit: 318 indexed jumps (370 lifted sites; 5 not recognised as switches): 313 complete (3 with a suspect bound), 0 FATAL, 5 TAIL-only, 0 to check by hand; 26 bounds read heuristically
+  noise recomp_0004.c:18913 sub_0003FD50 jmp 0003FF20 table 0004061C: complete; bound 156+1; bound suspect (3 far / non-code entries ignored)
+  TAIL  recomp_0007.c:12203 sub_00072BE0 jmp 00072C46 table 00072DE0: switch not recognised (indirect tail jmp); bound 24+1 via byte table 00072E08
+        lifted entries (tail-called):         00072C51 00072C73 00072C8D 00072CBC 00072D1D 00072D47 00072D73 00072D8A 00072DAC 00072DD5
+  noise recomp_0018.c:18718 sub_0010B7C0 jmp 0010B80E table 0010BE8C: complete; bound 64+1; bound suspect (1 far / non-code entries ignored)
+  noise recomp_0018.c:18750 sub_0010B7C0 jmp 0010B831 table 0010BE9C: complete; bound 63+1; bound suspect (1 far / non-code entries ignored)
+  TAIL  recomp_0019.c:13423 sub_00114880 jmp 001148EA table 00114A94: switch not recognised (indirect tail jmp); bound 26+1 via byte table 00114AA8
+        lifted entries (tail-called):         001148F1 00114A2B 00114A44 00114A71 00114A7C
+  TAIL  recomp_0019.c:13438 sub_00114880 jmp 00114907 table 00114AC4: switch not recognised (indirect tail jmp); bound 6+1
+        lifted entries (tail-called):         0011490E 00114936 00114974 001149B2 001149F0 00114A7C
+        same jump, also lifted in sub_001148F1 (recomp_0019.c:13587)
+  TAIL  recomp_0020.c:7529 sub_0011D280 jmp 0011D365 table 0011D450: switch not recognised (indirect tail jmp); bound 5+1
+        lifted entries (tail-called):         0011D333 0011D36C 0011D3A2 0011D3D2 0011D402 0011D439
+  TAIL  recomp_0020.c:32819 sub_001268D0 jmp 001268F4 table 00126BBC: switch not recognised (indirect tail jmp); bound 4+1
+        lifted entries (tail-called):         001268FB 00126936 00126ADF 00126B1A 00126B9F
