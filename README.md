@@ -13,27 +13,43 @@
 </p>
 
 > [!IMPORTANT]
-> **You need your own copy of NBA Street Vol. 2 for the original Xbox (PAL / European version).** No game files are
-> included and no ready-made game is shared. The NBASV2NX Builder makes the game from your copy, so what you build is
-> yours alone: keep it to yourself.
+> **You need your own copy of NBA Street Vol. 2 for the original Xbox (PAL / European version).** No disc image or game
+> data is included: the installer reads your copy in your browser and puts its files in the package for you. Keep the
+> package to yourself.
 
 ## How to get it
 
+**👉 [Open the NBASV2NX installer](https://sbananz.github.io/NBASV2NX-installer/)**. It runs in Chrome, Edge or Firefox
+on any computer. Nothing to install, and no build.
+
 **You need:**
-- Your own **NBA Street Vol. 2 for the original Xbox, PAL version**: a disc image (`.iso`) or the game's files
-- A **Windows 10/11 PC** with about 15 GB free
+- Your own **NBA Street Vol. 2 for the original Xbox, PAL version**: a disc image (`.iso`, full dump or xiso) or the
+  game's files (the folder with `default.xbe`, `xf`, `fe` and the rest)
 - A **Switch with custom firmware** and the Homebrew Menu, with about 7.5 GB free on the SD card
 
 **Then:**
-1. Download **Source code (zip)** from the [latest release](https://github.com/sBananz/STREETV2-NX/releases/latest) and
-   extract it to a short folder like `C:\STREETV2-NX`.
-2. Double-click **`NBASV2NX Builder.bat`**.
-3. Press the four buttons in order:
-   **Install / check** → **Disc image...** (pick your `.iso`) → **Build NBASV2NX.nro** → **Copy to SD card**
+1. **Choose your game** on the installer page: your disc image, or the game folder. The page checks that it is the
+   PAL release.
+2. **Create NBASV2NX.zip** (about 2.1 GB). It downloads straight to your computer.
+3. **Extract the zip to the root of your SD card.** You get `sdmc:/switch/nbasv2nx/`.
 
-The first time takes a while: installing the tools (one restart) and a 20–40 minute build. After that, it's done.
+**Everything happens in your browser.** Your disc image and game files are read on your own computer and are
+**never uploaded** anywhere. The page only downloads the NBASV2NX program and checks its fingerprint. It then copies
+your files straight into the zip on your computer. After the first visit, it even works offline.
 
-📖 Stuck? The **[step-by-step guide](docs/windows-guide.md)** explains every click.
+**Only this exact game executable works**, because NBASV2NX is translated from it:
+
+| PAL `default.xbe` | |
+|---|---|
+| SHA-256 | `4a01a7eacec1381963b3d2d863f480abbc261d794974389eb92b5fc0130ab3c9` |
+| SHA-1 | `f0a8b292f1e2b87c633eeb65288184d0377ba82f` |
+| Size | 2,957,312 bytes (title ID `45410027`) |
+
+The USA and Japanese releases and modified copies are refused, and the page tells you which one you have.
+
+**Updating:** on the installer page, choose your game again (only `default.xbe` is needed) and press
+**Create NBASV2NX-update.zip**. It holds only the new `NBASV2NX.nro`, README and licences, so your settings and saves
+stay as they are. Extract it the same way.
 
 ## Playing
 
@@ -91,7 +107,8 @@ even with sys-clk installed. Section 3 of the settings file explains how to chan
 
 | Problem | Try |
 |---|---|
-| The builder stops | It shows what went wrong; the full messages are in `build\windows\` in the STREETV2-NX folder. See the [guide](docs/windows-guide.md#if-something-goes-wrong). |
+| The installer refuses your game | It shows a code: your copy is not the PAL release (see the table above), or it is damaged or modified. Include that code in a bug report. |
+| The installer can't save the download | Use a normal (not private) window of Chrome, Edge or Firefox, with about 2.5 GB free on the computer. |
 | "Not enough memory" on the Switch | Start it by holding R over a game, not from the Album. |
 | Black screen or broken picture | `RECOMP_VK_PRESENT=0` in the settings file |
 | Geometry looks wrong | `RECOMP_VSH_INDEXED=0` |
@@ -110,9 +127,11 @@ from the SD card.
   off by default.
 - Not tested much yet: multiplayer with several controllers, and long Be a Legend runs.
 
-## Linux, macOS, or building by hand
+## Building it yourself
 
-See **[docs/building.md](docs/building.md)**. It also explains how the port works.
+You don't need to: the installer has the ready-made program. To build `NBASV2NX.nro` from source anyway, see
+**[docs/building.md](docs/building.md)** (Linux, macOS, Windows by hand), or use the older Windows
+**[NBASV2NX Builder](docs/windows-guide.md)**. building.md also explains how the port works.
 
 ## Credits and acknowledgments
 
@@ -137,8 +156,9 @@ STREETV2-NX stands on the work of these projects and people:
 - STREETV2-NX is an unofficial fan project. It is not affiliated with or endorsed by Electronic Arts, the NBA, Microsoft
   or Nintendo. *NBA Street* is a trademark of Electronic Arts, the NBA and team names and logos are trademarks of NBA
   Properties, Xbox is a trademark of Microsoft, and Nintendo Switch is a trademark of Nintendo.
-- **No disc image, game data, game code, music or video is distributed.** You need your own copy of the game, and the
-  `.nro` you build from it is for your own use.
+- **No disc image, game data, music or video is distributed**, and neither is the original game executable. You need
+  your own legally obtained copy of the game. The installer reads it only inside your browser and never uploads it. The
+  package it makes holds your own game files, so it is for your own use and must not be shared.
 - Licences: this project is distributed under the **GNU General Public License v3.0 only** (`GPL-3.0-only`, see
   [LICENSE](LICENSE)), because it includes code from OpenTrickyNX and SSX3NX under that licence. Code from SSX3-recomp
   was released under GPL-2.0-or-later and is used here under GPL-3.0. The xboxrecomp changes in `patches/` follow
