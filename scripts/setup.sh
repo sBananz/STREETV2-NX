@@ -37,8 +37,26 @@ at_base=0
 [ "$(git -C "$TK" rev-parse HEAD)" = "$(git -C "$TK" rev-parse "$XBOXRECOMP_BASE^{commit}")" ] && at_base=1
 clean=0
 [ -z "$(git -C "$TK" status --porcelain --untracked-files=no)" ] && clean=1
+upgraded=0
 if git -C "$TK" apply --reverse --check "$SWITCH" 2>/dev/null; then
     echo "toolkit: already has the NBA Street Vol. 2 and Switch changes"
+    upgraded=1
+else
+    # A toolkit set up by an earlier release (the zip extracted over the old
+    # folder): take that release's Switch patch back out and put this one in.
+    for OLD in "$HERE"/patches/previous/xboxrecomp-switch-*.patch; do
+        [ -f "$OLD" ] || continue
+        if git -C "$TK" apply --reverse --check "$OLD" 2>/dev/null; then
+            git -C "$TK" apply --reverse "$OLD"
+            git -C "$TK" apply "$SWITCH"
+            echo "toolkit: updated from $(basename "$OLD" .patch) to this release's Switch patch"
+            upgraded=1
+            break
+        fi
+    done
+fi
+if [ "$upgraded" = 1 ]; then
+    :
 elif git -C "$TK" apply --reverse --check "$LOCAL" 2>/dev/null; then
     git -C "$TK" apply "$SWITCH"
     echo "toolkit: Switch patch applied on top of the local patch"

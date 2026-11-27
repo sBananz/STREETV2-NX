@@ -57,7 +57,15 @@ function Test-Toolkit {
     $h = Join-Path $Toolkit "src\kernel\guest_ptr.h"
     $x = Join-Path $Toolkit "src\kernel\nv2a_pb_exec.c"
     (Test-Path $h) -and [bool](Select-String -LiteralPath $h -Pattern "XBOX_PAGEMAP" -Quiet) -and
-        (Test-Path $x) -and [bool](Select-String -LiteralPath $x -Pattern "SET_TEXTURE_CONTROL0" -SimpleMatch -Quiet)
+        (Test-Path $x) -and [bool](Select-String -LiteralPath $x -Pattern "SET_TEXTURE_CONTROL0" -SimpleMatch -Quiet) -and
+        (Test-ToolkitCurrent)
+}
+# This release's toolkit changes (v1.0.1: guest time held still across sleep).
+# A toolkit from an earlier release fails this, so Build asks for Install /
+# check, which updates it (scripts/setup.sh, patches/previous/).
+function Test-ToolkitCurrent {
+    $c = Join-Path $Toolkit "src\platform\win32_compat.c"
+    (Test-Path $c) -and [bool](Select-String -LiteralPath $c -Pattern "console slept" -SimpleMatch -Quiet)
 }
 function Test-Nro { Test-Path $Nro }
 
@@ -227,7 +235,7 @@ function Task-Build {
     if (-not (Test-Msys)) { Fail "press Install / check first (MSYS2 is missing)." }
     if (-not (Test-DockerInstalled)) { Fail "press Install / check first (Docker Desktop is missing)." }
     if (-not (Test-Nvk)) { Fail "press Install / check first (the Vulkan files are missing)." }
-    if (-not (Test-Toolkit)) { Fail "press Install / check first (the recompiler is missing)." }
+    if (-not (Test-Toolkit)) { Fail "press Install / check first (the recompiler is missing, or is from an older release and needs updating)." }
     Say "== [1/3] your game"
     $dir = Get-GameFolder
     $free = (Get-PSDrive -Name $Root.Substring(0, 1)).Free

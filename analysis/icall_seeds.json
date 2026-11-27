@@ -1014,5 +1014,10 @@
   "start": "0x00229151",
   "observed": true,
   "note": "Static code pointer in XPP (USB driver) dispatch table 0x00224C84 (not lifted); follows padding/ret and decodes as a prologue. Found by a vtable sweep alongside the 0x001777A0/0x001778C0 match-loop misses (twentieth boot)."
+ },
+ {
+  "start": "0x001B40A0",
+  "observed": true,
+  "note": "Indirect-call target observed at runtime; decodes as a function body."
  }
 ]

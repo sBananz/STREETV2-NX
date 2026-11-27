@@ -6814,7 +6814,7 @@ index f826168..af1a517 100644
                           uint32_t put_off, uint32_t get_ptr_off);
  
 diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
-index 77c6520..e09703c 100644
+index 77c6520..c20e170 100644
 --- a/src/platform/win32_compat.c
 +++ b/src/platform/win32_compat.c
 @@ -28,8 +28,19 @@
@@ -7198,7 +7198,134 @@ index 77c6520..e09703c 100644
  
  /* ===================================================================== */
  /* Time                                                                  */
-@@ -1293,7 +1554,9 @@ VOID ExitProcess(UINT exitCode) { exit((int)exitCode); }
+@@ -1241,20 +1502,121 @@ VOID GetLocalTime(LPSYSTEMTIME st)
+     fill_systemtime(st, &tm, ts.tv_nsec);
+ }
+ 
+-ULONGLONG GetTickCount64(void)
++/* The monotonic clock the guest sees, in nanoseconds, with the time the
++ * console spent asleep taken out.
++ *
++ * The Switch's monotonic clock keeps running through sleep mode, and an Xbox
++ * never sleeps: on wake every guest clock (QueryPerformanceCounter, rdtsc,
++ * KeTickCount, KeQuerySystemTime) jumped by however long the console was in
++ * standby. NBA Street Vol. 2 woke from a 22-minute sleep, its periodic task
++ * thread (sys 0x001A72E0) began catching up, and the main thread -- handed the
++ * guest CPU by the 50 ms starvation bound while the task was inside the
++ * music engine -- called Path_addmapfile (0x001C1560), found the engine's
++ * current-map context (0x002EF7E8) taken, and got -18; AuPathManager::Init
++ * treats that as fatal and the title rebooted.
++ *
++ * A sleep is a gap no running thread could produce. Every clock read moves
++ * the beat forward, and a backup thread reads it every 50 ms, so the beat
++ * only stands still for two seconds when nothing ran at all -- the console was
++ * suspended. Whichever reader sees the gap first folds it into s_asleep_ns,
++ * so the clock never goes back. Wall-clock time (GetSystemTime, save
++ * timestamps) stays real.
++ *
++ * The first version moved the beat from the backup thread alone, and asked
++ * for priority 0x10, which an application may not have: threadCreate failed,
++ * the beat never moved, and every read after the first second "found" a sleep
++ * and held time still -- the EA SPORTS intro played frame by frame. */
++#if defined(__SWITCH__)
++#define NX_BEAT_NS     50000000LL     /* backup thread period */
++#define NX_SLEEP_GAP_NS 2000000000LL  /* a step this large was a sleep */
++static volatile LONGLONG s_asleep_ns;
++static volatile LONGLONG s_beat_ns;
++static pthread_mutex_t s_beat_lock = PTHREAD_MUTEX_INITIALIZER;
++static Thread s_beat_thread;
++static int s_beat_started;
++
++static LONGLONG raw_monotonic_ns(void)
+ {
+     struct timespec ts;
+     clock_gettime(CLOCK_MONOTONIC, &ts);
+-    return (ULONGLONG)ts.tv_sec * 1000ULL + (ULONGLONG)ts.tv_nsec / 1000000ULL;
++    return (LONGLONG)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+ }
+ 
+-DWORD GetTickCount(void) { return (DWORD)GetTickCount64(); }
++static void sleep_gap_check(LONGLONG raw)
++{
++    LONGLONG beat = __atomic_load_n(&s_beat_ns, __ATOMIC_ACQUIRE);
++    if (beat && raw - beat <= NX_SLEEP_GAP_NS) {
++        /* Any reader keeps the beat current; a lost race is harmless (the
++         * winner stored a time at least as recent, give or take a read). */
++        if (raw - beat > 1000000LL)
++            __atomic_compare_exchange_n(&s_beat_ns, &beat, raw, 0,
++                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED);
++        return;
++    }
++    pthread_mutex_lock(&s_beat_lock);
++    beat = s_beat_ns;
++    if (beat && raw - beat > NX_SLEEP_GAP_NS) {
++        LONGLONG gap = raw - beat - NX_BEAT_NS;
++        __atomic_add_fetch(&s_asleep_ns, gap, __ATOMIC_RELEASE);
++        fprintf(stderr, "[clock] console slept %.1f s: guest time held still across it\n",
++                (double)gap / 1e9);
++    }
++    if (!beat || raw > beat)
++        __atomic_store_n(&s_beat_ns, raw, __ATOMIC_RELEASE);
++    pthread_mutex_unlock(&s_beat_lock);
++}
+ 
+-BOOL QueryPerformanceCounter(PLARGE_INTEGER count)
++static void beat_main(void *arg)
++{
++    (void)arg;
++    for (;;) {
++        svcSleepThread(NX_BEAT_NS);
++        sleep_gap_check(raw_monotonic_ns());
++    }
++}
++
++static LONGLONG guest_monotonic_ns(void)
++{
++    LONGLONG raw = raw_monotonic_ns();
++    if (!__atomic_load_n(&s_beat_started, __ATOMIC_ACQUIRE)) {
++        pthread_mutex_lock(&s_beat_lock);
++        if (!s_beat_started) {
++            s_beat_ns = raw;
++            /* Backup only: guest clock reads move the beat on their own.
++             * Normal application priority (0x2C, as the main thread). */
++            Result rc = threadCreate(&s_beat_thread, beat_main, NULL, NULL,
++                                     0x4000, 0x2C, -2);
++            if (R_SUCCEEDED(rc))
++                rc = threadStart(&s_beat_thread);
++            if (R_FAILED(rc))
++                fprintf(stderr, "[clock] sleep-detect backup thread failed (0x%x); "
++                        "clock reads alone keep it\n", (unsigned)rc);
++            __atomic_store_n(&s_beat_started, 1, __ATOMIC_RELEASE);
++        }
++        pthread_mutex_unlock(&s_beat_lock);
++    }
++    sleep_gap_check(raw);
++    return raw - __atomic_load_n(&s_asleep_ns, __ATOMIC_ACQUIRE);
++}
++#else
++static LONGLONG guest_monotonic_ns(void)
+ {
+     struct timespec ts;
+     clock_gettime(CLOCK_MONOTONIC, &ts);
+-    count->QuadPart = (LONGLONG)ts.tv_sec * 1000000000LL + ts.tv_nsec;
++    return (LONGLONG)ts.tv_sec * 1000000000LL + ts.tv_nsec;
++}
++#endif
++
++ULONGLONG GetTickCount64(void)
++{
++    return (ULONGLONG)guest_monotonic_ns() / 1000000ULL;
++}
++
++DWORD GetTickCount(void) { return (DWORD)GetTickCount64(); }
++
++BOOL QueryPerformanceCounter(PLARGE_INTEGER count)
++{
++    count->QuadPart = guest_monotonic_ns();
+     return TRUE;
+ }
+ 
+@@ -1293,7 +1655,9 @@ VOID ExitProcess(UINT exitCode) { exit((int)exitCode); }
  
  BOOL IsDebuggerPresent(void)
  {
@@ -7209,7 +7336,7 @@ index 77c6520..e09703c 100644
      /* Darwin: KERN_PROC_PID reports P_TRACED when a debugger is attached. */
      struct kinfo_proc info;
      int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
-@@ -1322,12 +1585,19 @@ VOID DebugBreak(void) {
+@@ -1322,12 +1686,19 @@ VOID DebugBreak(void) {
      /* Not __debugbreak(): that is an MSVC intrinsic, and this file is the
       * half that MSVC never compiles. SIGTRAP is the POSIX equivalent --
       * continuable under a debugger, fatal without one, as on Windows. */
@@ -7230,7 +7357,7 @@ index 77c6520..e09703c 100644
      memset_s(ptr, cnt, 0, cnt);
  #else
      explicit_bzero(ptr, cnt);
-@@ -1457,6 +1727,16 @@ int MessageBoxA(HWND h, LPCSTR text, LPCSTR caption, UINT type)
+@@ -1457,6 +1828,16 @@ int MessageBoxA(HWND h, LPCSTR text, LPCSTR caption, UINT type)
      (void)h; (void)type;
      fprintf(stderr, "[%s] %s\n", caption ? caption : "MessageBox",
                                     text    ? text    : "");
@@ -7247,7 +7374,7 @@ index 77c6520..e09703c 100644
      return 1;   /* IDOK */
  }
  
-@@ -1613,6 +1893,39 @@ size_t view_take(const void *addr)
+@@ -1613,6 +1994,39 @@ size_t view_take(const void *addr)
      return len;
  }
  
@@ -7287,7 +7414,7 @@ index 77c6520..e09703c 100644
  /* An unnamed file descriptor that ftruncate and mmap both accept. Linux has
   * memfd_create for this; elsewhere an immediately-unlinked temp file does. */
  static int anon_map_fd(const char *name)
-@@ -1717,6 +2030,7 @@ BOOL UnmapViewOfFile(LPCVOID baseAddr)
+@@ -1717,6 +2131,7 @@ BOOL UnmapViewOfFile(LPCVOID baseAddr)
      if (len == 0) return FALSE;
      return munmap((void *)baseAddr, len) == 0;
  }
@@ -7295,7 +7422,7 @@ index 77c6520..e09703c 100644
  
  /* ===================================================================== */
  /* VirtualQuery                                                           */
-@@ -1775,7 +2089,17 @@ SIZE_T VirtualQuery(LPCVOID address, PMEMORY_BASIC_INFORMATION buffer, SIZE_T le
+@@ -1775,7 +2190,17 @@ SIZE_T VirtualQuery(LPCVOID address, PMEMORY_BASIC_INFORMATION buffer, SIZE_T le
  BOOL GlobalMemoryStatusEx(LPMEMORYSTATUSEX b)
  {
      if (!b) return FALSE;
@@ -7314,7 +7441,7 @@ index 77c6520..e09703c 100644
      /* Darwin has no sysinfo(2): physical memory comes from sysctl hw.memsize,
       * swap from vm.swapusage, the free page count from the Mach VM statistics. */
      uint64_t memsize = 0;
-@@ -1844,7 +2168,11 @@ void *_aligned_malloc(SIZE_T size, SIZE_T alignment)
+@@ -1844,7 +2269,11 @@ void *_aligned_malloc(SIZE_T size, SIZE_T alignment)
      SIZE_T a = sizeof(void *);
      while (a < alignment) a <<= 1;
      void *p = NULL;
@@ -7326,7 +7453,7 @@ index 77c6520..e09703c 100644
      return p;
  }
  
-@@ -1897,6 +2225,22 @@ WCHAR *xbox_wcscpy(WCHAR *dst, const WCHAR *src)
+@@ -1897,6 +2326,22 @@ WCHAR *xbox_wcscpy(WCHAR *dst, const WCHAR *src)
  /* Time conversion                                                        */
  /* ===================================================================== */
  
@@ -9332,7 +9459,7 @@ index a26e1cb..a3a36a6 100644
 +    det._pass_imm_ref_targets([sec])
 +    assert target in det._candidates
 diff --git a/tools/recomp/lifter.py b/tools/recomp/lifter.py
-index e7ab880..6491c46 100644
+index e7ab880..060a62b 100644
 --- a/tools/recomp/lifter.py
 +++ b/tools/recomp/lifter.py
 @@ -92,6 +92,9 @@ _FUNC_RESERVED_IDENT = frozenset({
@@ -9345,6 +9472,84 @@ index e7ab880..6491c46 100644
      "wcstombs",
      # <stdlib.h> C99
      "atoll", "llabs", "lldiv", "strtof", "strtold", "strtoll", "strtoull",
+@@ -2045,9 +2048,67 @@ class Lifter:
+     def _lift_shrd(self, insn, ops):
+         return self._lift_double_shift(insn, ops, "shrd")
+ 
++    def _lift_narrow_muldiv(self, ops, m):
++        """One-operand mul/imul/div/idiv on an 8- or 16-bit operand.
++
++        These were lifted as the 32-bit form whatever the operand, so
++        `imul cl` became EDX:EAX = EAX * CL. The 8-bit form writes AX and
++        nothing else: NBA Street Vol. 2's UI fade (0x000C6477) loads the
++        object's vtable into EDX, does `imul cl` for the alpha, then calls
++        [edx+0x94] -- the clobbered EDX was 0 and the call went to address 0.
++        The divides were worse: `div r8` divides AX, not EDX:EAX.
++
++          8-bit:  AX = AL * src            AL = AX / src, AH = AX % src
++          16-bit: DX:AX = AX * src         AX = DX:AX / src, DX = DX:AX % src
++
++        The operand is read once into a temporary first, since it can be one
++        of the registers being written (`mul dl`, `div ah`).
++        """
++        w = _operand_width(ops[0])
++        src = _fmt_operand_read(ops[0])
++        if w == 1:
++            if m == "imul":
++                return [f"{{ int8_t _s = (int8_t){src};",
++                        f"  uint16_t _r = (uint16_t)((int)(int8_t)LO8(eax) * (int)_s);",
++                        f"  eax = (eax & 0xFFFF0000u) | _r; }}"]
++            if m == "mul":
++                return [f"{{ uint8_t _s = (uint8_t){src};",
++                        f"  uint16_t _r = (uint16_t)((unsigned)LO8(eax) * (unsigned)_s);",
++                        f"  eax = (eax & 0xFFFF0000u) | _r; }}"]
++            if m == "div":
++                return [f"{{ uint8_t _s = (uint8_t){src}; uint16_t _d = LO16(eax);",
++                        f"  uint8_t _q = (uint8_t)(_d / _s), _m = (uint8_t)(_d % _s);",
++                        f"  eax = (eax & 0xFFFF0000u) | ((uint32_t)_m << 8) | _q; }}"]
++            if m == "idiv":
++                return [f"{{ int8_t _s = (int8_t){src}; int16_t _d = (int16_t)LO16(eax);",
++                        f"  uint8_t _q = (uint8_t)(int8_t)(_d / _s), _m = (uint8_t)(int8_t)(_d % _s);",
++                        f"  eax = (eax & 0xFFFF0000u) | ((uint32_t)_m << 8) | _q; }}"]
++        if w == 2:
++            if m in ("imul", "mul"):
++                prod = ("(uint32_t)((int32_t)(int16_t)LO16(eax) * (int32_t)_s)" if m == "imul"
++                        else "((uint32_t)LO16(eax) * (uint32_t)_s)")
++                styp = "int16_t" if m == "imul" else "uint16_t"
++                return [f"{{ {styp} _s = ({styp}){src}; uint32_t _r = {prod};",
++                        f"  eax = (eax & 0xFFFF0000u) | (_r & 0xFFFFu);",
++                        f"  edx = (edx & 0xFFFF0000u) | (_r >> 16); }}"]
++            if m == "div":
++                return [f"{{ uint16_t _s = (uint16_t){src};",
++                        f"  uint32_t _d = ((uint32_t)LO16(edx) << 16) | LO16(eax);",
++                        f"  uint16_t _q = (uint16_t)(_d / _s), _m = (uint16_t)(_d % _s);",
++                        f"  eax = (eax & 0xFFFF0000u) | _q; edx = (edx & 0xFFFF0000u) | _m; }}"]
++            if m == "idiv":
++                return [f"{{ int16_t _s = (int16_t){src};",
++                        f"  int32_t _d = (int32_t)(((uint32_t)LO16(edx) << 16) | LO16(eax));",
++                        f"  uint16_t _q = (uint16_t)(int16_t)(_d / _s), _m = (uint16_t)(int16_t)(_d % _s);",
++                        f"  eax = (eax & 0xFFFF0000u) | _q; edx = (edx & 0xFFFF0000u) | _m; }}"]
++        return None
++
+     def _lift_imul(self, insn, ops):
+         nops = len(ops)
+         if nops == 1:
++            narrow = self._lift_narrow_muldiv(ops, "imul")
++            if narrow is not None:
++                return narrow
+             # One operand: edx:eax = eax * ops[0]
+             src = _fmt_operand_read(ops[0])
+             return [
+@@ -2069,6 +2130,9 @@ class Lifter:
+     def _lift_muldiv(self, insn, ops, m):
+         if len(ops) < 1:
+             return [f"/* {m}: no operand */"]
++        narrow = self._lift_narrow_muldiv(ops, m)
++        if narrow is not None:
++            return narrow
+         src = _fmt_operand_read(ops[0])
+         if m == "mul":
+             return [
 diff --git a/tools/recomp/translator.py b/tools/recomp/translator.py
 index 0e9c350..b6c2fc9 100644
 --- a/tools/recomp/translator.py

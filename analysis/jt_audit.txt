@@ -11,5 +11,5 @@ jt_audit: 318 indexed jumps (370 lifted sites; 5 not recognised as switches): 31
         same jump, also lifted in sub_001148F1 (recomp_0019.c:13587)
   TAIL  recomp_0020.c:7529 sub_0011D280 jmp 0011D365 table 0011D450: switch not recognised (indirect tail jmp); bound 5+1
         lifted entries (tail-called):         0011D333 0011D36C 0011D3A2 0011D3D2 0011D402 0011D439
-  TAIL  recomp_0020.c:32819 sub_001268D0 jmp 001268F4 table 00126BBC: switch not recognised (indirect tail jmp); bound 4+1
+  TAIL  recomp_0020.c:32822 sub_001268D0 jmp 001268F4 table 00126BBC: switch not recognised (indirect tail jmp); bound 4+1
         lifted entries (tail-called):         001268FB 00126936 00126ADF 00126B1A 00126B9F

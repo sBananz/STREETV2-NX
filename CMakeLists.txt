@@ -177,7 +177,10 @@ endif()
 # No launcher on the console: "NBA Street Vol. 2 env.txt" beside the .nro
 # replaces it (src/switch/nx_platform.c).
 if(NINTENDO_SWITCH)
-    set(NBASV2NX_VERSION "0.1.0" CACHE STRING "NBASV2NX version on the Homebrew Menu")
+    # The release, shown on the Homebrew Menu. Not a cache variable: a cache
+    # entry keeps its first value, so an existing build folder would go on
+    # showing the old release.
+    set(NBASV2NX_VERSION "1.0.1")
     nx_generate_nacp(nbasv2nx.nacp
         NAME "NBA Street Vol. 2 (NBASV2NX)"
         AUTHOR "NBASV2NX contributors"
