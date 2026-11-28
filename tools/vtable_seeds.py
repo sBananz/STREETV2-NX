@@ -60,7 +60,15 @@ def main():
                         continue
                     o = off(v)
                     prev = xbe[o - 1]
-                    if prev in (0x90, 0xCC, 0xC3) or (prev == 0 and xbe[o - 3] == 0xC2):
+                    # A switch's byte index table (values < 0x20) at the end
+                    # of the previous function, then a 16-aligned start: the
+                    # detector decodes the table as code and runs on into the
+                    # entry. 0x00139170 (NBA Legends picture screen: controls
+                    # stopped after A), 0x00125C00, 0x000FD980 -- the same slot
+                    # of three menu-screen vtables.
+                    after_index = (v % 16 == 0 and xbe[o] != 0   # 0x0021A500: D3DX constants
+                                   and all(b < 0x20 for b in xbe[o - 8:o]))
+                    if prev in (0x90, 0xCC, 0xC3) or (prev == 0 and xbe[o - 3] == 0xC2) or after_index:
                         found[v].append(sva + q + 4 * i)
             q = r
     for v in sorted(found):

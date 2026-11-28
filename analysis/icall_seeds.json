@@ -1019,5 +1019,20 @@
   "start": "0x001B40A0",
   "observed": true,
   "note": "Indirect-call target observed at runtime; decodes as a function body."
+ },
+ {
+  "start": "0x00139170",
+  "observed": true,
+  "note": "vtable_seeds: starts after a switch byte index table glued to the previous function; NBA Legends picture screen (Rewards): [ICALL] Failed to resolve VA after A; controls stopped"
+ },
+ {
+  "start": "0x00125C00",
+  "observed": true,
+  "note": "vtable_seeds: starts after a switch byte index table glued to the previous function; same menu-screen vtable slot as 0x00139170 (vtable 0x002482FC)"
+ },
+ {
+  "start": "0x000FD980",
+  "observed": true,
+  "note": "vtable_seeds: starts after a switch byte index table glued to the previous function; same menu-screen vtable slot as 0x00139170 (vtable 0x002424EC)"
  }
 ]
