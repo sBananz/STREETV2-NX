@@ -207,7 +207,12 @@ static void clk_keeper(void *arg)
     int i;
     (void)arg;
     while (!s_clk_stop) {
-        svcSleepThread(1000000000LL);
+        /* Every 100 ms, not every second: the system drops the GPU to
+         * 76.8 MHz (HOME, overlays, resume), and with a 1 s check the game
+         * ran up to a second on a tenth of its GPU -- one draw that waited
+         * on it took 1711 ms ([SLOWDRAW] just before "[clock] GPU was reset
+         * to 76 MHz"). Three cached-rate reads, negligible. */
+        svcSleepThread(100000000LL);
         if (s_clk_stop || appletGetFocusState() != AppletFocusState_InFocus) continue;
         for (i = 0; i < 3; i++) {
             u32 hz = 0;

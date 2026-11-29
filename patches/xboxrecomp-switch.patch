@@ -811,10 +811,10 @@ index d03ef75..1c2a1f8 100644
      /* VP monitor output */
      if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
 diff --git a/src/apu/apu_xaudio2.c b/src/apu/apu_xaudio2.c
-index e7e3053..eaf9b67 100644
+index e7e3053..7353f5b 100644
 --- a/src/apu/apu_xaudio2.c
 +++ b/src/apu/apu_xaudio2.c
-@@ -421,6 +421,263 @@ int xa2_get_buffer_size(void)
+@@ -421,6 +421,303 @@ int xa2_get_buffer_size(void)
      return XA2_BUF_SAMPLES;
  }
  
@@ -896,14 +896,54 @@ index e7e3053..eaf9b67 100644
 +    armDCacheFlush(b->buffer, b->data_size);
 +}
 +
++/* The device queue, checked when no buffer has come back for 500 ms (one
++ * comes back every 21 ms while it plays). Nothing else noticed a device that
++ * stopped: audoutWaitPlayFinish just times out, the ring fills, the APU's
++ * submits are dropped, and the rest of the session is silent. A stopped
++ * device is started again; a buffer the device no longer holds (a release
++ * whose event was missed) is filled and queued again. */
++static void nx_watchdog(void)
++{
++    AudioOutState st = AudioOutState_Started;
++    int i, requeued = 0, restarted = 0;
++    static int said;
++    if (R_SUCCEEDED(audoutGetAudioOutState(&st)) && st != AudioOutState_Started)
++        restarted = R_SUCCEEDED(audoutStartAudioOut());
++    for (i = 0; i < g_nx_nbufs; i++) {
++        bool held = true;
++        if (R_SUCCEEDED(audoutContainsAudioOutBuffer(&g_nx_buf[i], &held)) && !held) {
++            nx_fill(&g_nx_buf[i]);
++            audoutAppendAudioOutBuffer(&g_nx_buf[i]);
++            requeued++;
++        }
++    }
++    if ((restarted || requeued) && said++ < 20)
++        fprintf(stderr, "[XA2] audout stalled 500 ms: %s, %d of %d buffers queued again\n",
++                restarted ? "device was stopped, started again" : "device running",
++                requeued, g_nx_nbufs);
++}
++
 +static void nx_thread(void *arg)
 +{
++    u64 last = armGetSystemTick();
 +    (void)arg;
 +    while (!g_nx_stop) {
 +        AudioOutBuffer *rel = NULL;
 +        u32 n = 0;
-+        if (R_FAILED(audoutWaitPlayFinish(&rel, &n, 100000000ull)) || !rel || !n)
-+            continue;
++        /* A timed-out wait still asks for released buffers: the event is
++         * one signal for any number of releases. */
++        if (R_FAILED(audoutWaitPlayFinish(&rel, &n, 100000000ull)) || !rel || !n) {
++            rel = NULL;
++            n = 0;
++            if (R_FAILED(audoutGetReleasedAudioOutBuffer(&rel, &n)) || !rel || !n) {
++                if (armTicksToNs(armGetSystemTick() - last) >= 500000000ull) {
++                    nx_watchdog();
++                    last = armGetSystemTick();
++                }
++                continue;
++            }
++        }
++        last = armGetSystemTick();
 +        do {
 +            nx_fill(rel);
 +            audoutAppendAudioOutBuffer(rel);
@@ -7517,7 +7557,7 @@ index 4c1a32c..f86ffd4 100644
  }
  #endif
 diff --git a/src/usb/ohci.c b/src/usb/ohci.c
-index 63bec1f..ab954df 100644
+index 63bec1f..7bfa2a0 100644
 --- a/src/usb/ohci.c
 +++ b/src/usb/ohci.c
 @@ -42,8 +42,10 @@ extern uint32_t xbox_GetConnectedInterrupt(uint32_t vector);
@@ -7541,7 +7581,27 @@ index 63bec1f..ab954df 100644
      if (addr >= g_xbox_image_lo && addr < g_xbox_image_hi)
          return addr;
      if (addr && addr < xbox_ContiguousAllocatedBytes())
-@@ -1034,8 +1039,26 @@ static void ohci_reset(OhciController *hc, uint32_t base, int index)
+@@ -534,6 +539,10 @@ static uint8_t *guest_ptr(uint32_t va, uint32_t bytes)
+  * transfer stages, and OUT packets (rumble) by endpoint. */
+ static unsigned long s_n_report, s_n_ctrl, s_n_out_ep0, s_n_out_other;
+ 
++/* When each pad's report was last asked for (GetTickCount), for the poll
++ * watchdog in ohci_thread. 0 = never. */
++static volatile unsigned long s_report_ms[USB_GAMEPAD_MAX];
++
+ /* Move one transfer descriptor. Returns the condition code to report. */
+ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
+ {
+@@ -628,6 +637,8 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
+             /* The pad's report, on its interrupt endpoint. */
+             uint8_t rep[32];
+             s_n_report++;
++            if (pad >= 0 && pad < USB_GAMEPAD_MAX)
++                s_report_ms[pad] = (unsigned long)GetTickCount() | 1u;
+             int n = usb_gamepad_report(pad, rep, (int)sizeof rep);
+             if (n > len) n = len;
+             if (n > 0 && guest_ptr(cbp, (uint32_t)n))
+@@ -1034,8 +1045,26 @@ static void ohci_reset(OhciController *hc, uint32_t base, int index)
   * the interrupt it has been waiting for. Repeat delivery and the transfer
   * lists come after that answer, not before it.
   */
@@ -7568,7 +7628,7 @@ index 63bec1f..ab954df 100644
      /* This thread calls recompiled code, so it needs what any thread running
       * recompiled code needs: its own TIB. The guest register set is already
       * thread-local and the ISR gets a worker stack, but fs:[0] is the SEH
-@@ -1065,20 +1088,61 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1065,20 +1094,98 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
          g_fs_base = tib;
      }
  
@@ -7607,6 +7667,43 @@ index 63bec1f..ab954df 100644
          control = hc->reg[HcControl / 4];
          enable  = hc->reg[HcInterruptEnable / 4];
  
++        /* Poll watchdog. Each report is built from the host pad at the moment
++         * the driver asks for it (usb_gamepad_report), so a stick that stays
++         * pushed with the buttons dead is a guest that stopped asking: the
++         * game keeps the last report it got. A pad is asked every 8-10 ms;
++         * 500 ms without a request, while the periodic list runs, is named
++         * with what decides it (IRQL depth, a held-off interrupt, the ED). */
++        {
++            static unsigned long stalled_since[USB_GAMEPAD_MAX];
++            static int said;
++            unsigned long now = (unsigned long)GetTickCount();
++            int p;
++            for (p = 0; p < USB_GAMEPAD_MAX; p++) {
++                unsigned long t = s_report_ms[p];
++                if (!t || !usb_gamepad_configured(p) || !(control & 0x04u)) {
++                    stalled_since[p] = 0;
++                    continue;
++                }
++                if (now - t >= 500 && !stalled_since[p]) {
++                    stalled_since[p] = t;
++                    if (said++ < 40) {
++                        fprintf(stderr, "  [OHCI%d] pad %d report not requested for %lu ms "
++                                "(irql depth %d, interrupt held off %u passes, ists=%08X ien=%08X)\n",
++                                hc->index, p, now - t, xbox_IrqlRaisedCount(), held_off,
++                                hc->reg[HcInterruptStatus / 4], enable);
++                        if (xbox_IrqlRaisedCount() > 0)
++                            xbox_IrqlDumpHolders();
++                        fflush(stderr);
++                    }
++                } else if (stalled_since[p] && t != stalled_since[p]) {
++                    if (said++ < 40)
++                        fprintf(stderr, "  [OHCI%d] pad %d reports requested again after %lu ms\n",
++                                hc->index, p, t - stalled_since[p]);
++                    stalled_since[p] = 0;
++                }
++            }
++        }
++
          /* Operational is HCFS == 10b in bits 7:6. Interrupting a controller
           * the driver has not started yet is not a test of anything. */
          if ((control & 0xC0u) != 0x80u) {
@@ -7633,7 +7730,7 @@ index 63bec1f..ab954df 100644
              continue;
          }
          if (!(enable & INTR_MIE))
-@@ -1105,8 +1169,8 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1105,8 +1212,8 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
              plugged = 1;
              s_plugged_pads = 1;
              first_port = port;
@@ -7644,7 +7741,7 @@ index 63bec1f..ab954df 100644
              fflush(stderr);
          }
  
-@@ -1236,6 +1300,15 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1236,6 +1343,15 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
           * guest's critical section; the pathological case costs a delay
           * instead of the device. */
          if (xbox_IrqlBlocksInterrupts() && ++held_off <= OHCI_IRQ_HOLDOFF) {
@@ -7660,7 +7757,7 @@ index 63bec1f..ab954df 100644
              if (!held_off_warned) {
                  held_off_warned = 1;
                  fprintf(stderr, "  [OHCI%d] irq held off by guest IRQL "
-@@ -1251,7 +1324,11 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1251,7 +1367,11 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
                      "delivering anyway\n", hc->index, xbox_IrqlRaisedCount());
              fflush(stderr);
          }
@@ -7672,7 +7769,7 @@ index 63bec1f..ab954df 100644
  
          /* A stuck source is one the handler never clears. Repeating the
           * same status value is not that.
-@@ -1268,11 +1345,17 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1268,11 +1388,17 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
           * register at all between one delivery and the next. */
          if (status == last_status && hc->ack_seq == last_ack) {
              if (++repeats > 200) {
@@ -7692,7 +7789,7 @@ index 63bec1f..ab954df 100644
              }
          } else {
              last_status = status;
-@@ -1319,7 +1402,7 @@ void xbox_OhciInit(void)
+@@ -1319,7 +1445,7 @@ void xbox_OhciInit(void)
      ohci_reset(&s_hc[0], XBOX_OHCI0_BASE, 0);
      ohci_reset(&s_hc[1], XBOX_OHCI1_BASE, 1);
  

@@ -60,12 +60,12 @@ function Test-Toolkit {
         (Test-Path $x) -and [bool](Select-String -LiteralPath $x -Pattern "SET_TEXTURE_CONTROL0" -SimpleMatch -Quiet) -and
         (Test-ToolkitCurrent)
 }
-# This release's toolkit changes (v1.0.1: guest time held still across sleep).
-# A toolkit from an earlier release fails this, so Build asks for Install /
-# check, which updates it (scripts/setup.sh, patches/previous/).
+# This release's toolkit changes (v1.1.2: audout stall recovery, pad-poll
+# watchdog). A toolkit from an earlier release fails this, so Build asks for
+# Install / check, which updates it (scripts/setup.sh, patches/previous/).
 function Test-ToolkitCurrent {
-    $c = Join-Path $Toolkit "src\platform\win32_compat.c"
-    (Test-Path $c) -and [bool](Select-String -LiteralPath $c -Pattern "console slept" -SimpleMatch -Quiet)
+    $c = Join-Path $Toolkit "src\apu\apu_xaudio2.c"
+    (Test-Path $c) -and [bool](Select-String -LiteralPath $c -Pattern "audout stalled" -SimpleMatch -Quiet)
 }
 function Test-Nro { Test-Path $Nro }
 

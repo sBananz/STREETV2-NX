@@ -243,6 +243,7 @@ static const struct { const char *tag; int level; } k_tags[] = {
     /* the pad's interrupts held back or given up on: input the game does not
      * get (toolkit ohci.c), visible at the shipped warn level */
     {"[OHCI0] interrupt held off 100 ms", LOG_WARN}, {"[OHCI0] held-off interrupt delivered", LOG_WARN},
+    {"[OHCI0] pad", LOG_WARN},          /* the poll watchdog: a pad the game stopped reading */
     {"[OHCI0] status", LOG_WARN}, {"[OHCI0] guest IRQL never dropped", LOG_WARN},
     {"[IRQLHOLD]", LOG_WARN},
     /* a hang: no new frame for RECOMP_STALL_SECS (toolkit fb_present_nx.c) --
