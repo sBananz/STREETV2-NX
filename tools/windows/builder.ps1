@@ -60,13 +60,13 @@ function Test-Toolkit {
         (Test-Path $x) -and [bool](Select-String -LiteralPath $x -Pattern "SET_TEXTURE_CONTROL0" -SimpleMatch -Quiet) -and
         (Test-ToolkitCurrent)
 }
-# This release's toolkit changes (v1.2.0: overflow-free clock conversion,
-# contiguous reuse on progress). A toolkit from an earlier release fails this,
-# so Build asks for Install / check, which updates it (scripts/setup.sh,
-# patches/previous/).
+# This release's toolkit changes (v1.2.1: atomic OHCI interrupt status, so a
+# lost WDH no longer stops the pad being polled). A toolkit from an earlier
+# release fails this, so Build asks for Install / check, which updates it
+# (scripts/setup.sh, patches/previous/).
 function Test-ToolkitCurrent {
-    $c = Join-Path $Toolkit "src\nv2a\qemu_shim.h"
-    (Test-Path $c) -and [bool](Select-String -LiteralPath $c -Pattern "qemu_qpc_scale" -SimpleMatch -Quiet)
+    $c = Join-Path $Toolkit "src\usb\ohci.c"
+    (Test-Path $c) -and [bool](Select-String -LiteralPath $c -Pattern "reg_or(hc, HcInterruptStatus" -SimpleMatch -Quiet)
 }
 function Test-Nro { Test-Path $Nro }
 

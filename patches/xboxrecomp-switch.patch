@@ -8041,7 +8041,7 @@ index 4c1a32c..f86ffd4 100644
  }
  #endif
 diff --git a/src/usb/ohci.c b/src/usb/ohci.c
-index 63bec1f..7bfa2a0 100644
+index 63bec1f..9986ccb 100644
 --- a/src/usb/ohci.c
 +++ b/src/usb/ohci.c
 @@ -42,8 +42,10 @@ extern uint32_t xbox_GetConnectedInterrupt(uint32_t vector);
@@ -8055,7 +8055,64 @@ index 63bec1f..7bfa2a0 100644
  extern OHCI_TLS uint32_t g_fs_base;
  extern uint32_t xbox_AllocThreadTib(void);
  
-@@ -502,6 +504,9 @@ static int guest_ok(uint32_t va, uint32_t bytes)
+@@ -176,6 +178,27 @@ static int s_npads = 1;          /* RECOMP_USB_PADS */
+ static int s_enabled;
+ static int s_trace;
+ 
++/* HcInterruptStatus and HcInterruptEnable are changed from two threads: this
++ * file's controller thread raises status bits (SF every tick, WDH, RHSC) while
++ * the guest acknowledges them (write-1-to-clear) and masks / unmasks sources
++ * from its ISR and DPC, on its own threads. Those were plain read-modify-write
++ * updates, so a clear landing between the controller's load and store of
++ * `|= WDH` wiped out the WDH just raised (or a stale one came back). A lost
++ * WDH is a done queue the driver never hears of: the pad's report TD is
++ * retired, the driver never re-arms the interrupt endpoint, and the pad is
++ * never asked again -- [OHCI0] "pad 0 report not requested for 500 ms" with
++ * ists=00000004 (SF only), interrupts enabled, IRQL 0, deep into a match
++ * (NBA Street V3 and Vol. 2's random control dropouts). Now atomic. */
++static void reg_or(OhciController *hc, uint32_t off, uint32_t bits)
++{
++    __atomic_fetch_or(&hc->reg[off / 4], bits, __ATOMIC_SEQ_CST);
++}
++
++static void reg_clear(OhciController *hc, uint32_t off, uint32_t bits)
++{
++    __atomic_fetch_and(&hc->reg[off / 4], ~bits, __ATOMIC_SEQ_CST);
++}
++
+ static uint32_t *reg_of(OhciController *hc, uint32_t off)
+ {
+     return (off < OHCI_REG_MAX) ? &hc->reg[off / 4] : NULL;
+@@ -271,16 +294,16 @@ static void ohci_write(void *dev, uint32_t off, uint64_t val, int size)
+                 wr32(hcca + HCCA_DONE_HEAD, 0);
+             hc->reg[HcDoneHead / 4] = 0;
+         }
+-        *r &= ~v;                       /* write 1 to clear                 */
++        reg_clear(hc, HcInterruptStatus, v);    /* write 1 to clear, atomic */
+         hc->ack_seq++;
+         return;
+ 
+     case HcInterruptEnable:
+-        hc->reg[HcInterruptEnable / 4] |= v;
++        reg_or(hc, HcInterruptEnable, v);
+         return;
+ 
+     case HcInterruptDisable:
+-        hc->reg[HcInterruptEnable / 4] &= ~v;
++        reg_clear(hc, HcInterruptEnable, v);
+         return;
+ 
+     case HcFmNumber:
+@@ -342,7 +365,7 @@ static void ohci_write(void *dev, uint32_t off, uint64_t val, int size)
+             if (*ps & PORT_CCS)
+                 *ps |= PORT_PES;
+             *ps |= PORT_PRSC;
+-            hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
++            reg_or(hc, HcInterruptStatus, INTR_RHSC);
+         }
+         return;
+     }
+@@ -502,6 +525,9 @@ static int guest_ok(uint32_t va, uint32_t bytes)
   * again, forever. */
  static uint32_t bus_resolve(uint32_t addr)
  {
@@ -8065,7 +8122,7 @@ index 63bec1f..7bfa2a0 100644
      if (addr >= g_xbox_image_lo && addr < g_xbox_image_hi)
          return addr;
      if (addr && addr < xbox_ContiguousAllocatedBytes())
-@@ -534,6 +539,10 @@ static uint8_t *guest_ptr(uint32_t va, uint32_t bytes)
+@@ -534,6 +560,10 @@ static uint8_t *guest_ptr(uint32_t va, uint32_t bytes)
   * transfer stages, and OUT packets (rumble) by endpoint. */
  static unsigned long s_n_report, s_n_ctrl, s_n_out_ep0, s_n_out_other;
  
@@ -8076,7 +8133,7 @@ index 63bec1f..7bfa2a0 100644
  /* Move one transfer descriptor. Returns the condition code to report. */
  static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
  {
-@@ -628,6 +637,8 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
+@@ -628,6 +658,8 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
              /* The pad's report, on its interrupt endpoint. */
              uint8_t rep[32];
              s_n_report++;
@@ -8085,7 +8142,25 @@ index 63bec1f..7bfa2a0 100644
              int n = usb_gamepad_report(pad, rep, (int)sizeof rep);
              if (n > len) n = len;
              if (n > 0 && guest_ptr(cbp, (uint32_t)n))
-@@ -1034,8 +1045,26 @@ static void ohci_reset(OhciController *hc, uint32_t base, int index)
+@@ -767,7 +799,7 @@ static void ohci_publish_done(OhciController *hc, uint32_t done_head)
+     if (hcca)
+         wr32(hcca + HCCA_DONE_HEAD, done_head);
+     hc->reg[HcDoneHead / 4] = done_head;
+-    hc->reg[HcInterruptStatus / 4] |= INTR_WDH;
++    reg_or(hc, HcInterruptStatus, INTR_WDH);
+ }
+ 
+ /* Both runners add to the caller's done queue rather than publishing their
+@@ -951,7 +983,7 @@ static void ohci_raise(OhciController *hc, uint32_t source)
+     uint32_t enable = hc->reg[HcInterruptEnable / 4];
+     int claimed;
+ 
+-    hc->reg[HcInterruptStatus / 4] |= source;
++    reg_or(hc, HcInterruptStatus, source);
+ 
+     if (!(enable & INTR_MIE) || !(enable & source))
+         return;
+@@ -1034,8 +1066,26 @@ static void ohci_reset(OhciController *hc, uint32_t base, int index)
   * the interrupt it has been waiting for. Repeat delivery and the transfer
   * lists come after that answer, not before it.
   */
@@ -8112,7 +8187,7 @@ index 63bec1f..7bfa2a0 100644
      /* This thread calls recompiled code, so it needs what any thread running
       * recompiled code needs: its own TIB. The guest register set is already
       * thread-local and the ISR gets a worker stack, but fs:[0] is the SEH
-@@ -1065,20 +1094,98 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1065,20 +1115,98 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
          g_fs_base = tib;
      }
  
@@ -8214,7 +8289,12 @@ index 63bec1f..7bfa2a0 100644
              continue;
          }
          if (!(enable & INTR_MIE))
-@@ -1105,8 +1212,8 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1101,12 +1229,12 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+             unsigned port = pspec ? (unsigned)atoi(pspec) : 2u;
+             if (port >= s_ndp) port = s_ndp - 1u;
+             hc->reg[(HcRhPortStatus1 + port * 4) / 4] |= PORT_CCS | PORT_CSC;
+-            hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
++            reg_or(hc, HcInterruptStatus, INTR_RHSC);
              plugged = 1;
              s_plugged_pads = 1;
              first_port = port;
@@ -8225,7 +8305,51 @@ index 63bec1f..7bfa2a0 100644
              fflush(stderr);
          }
  
-@@ -1236,6 +1343,15 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1119,7 +1247,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+             if (++settle > 50) {                 /* ~1 s after the last */
+                 unsigned port = (first_port + (unsigned)s_plugged_pads) % s_ndp;
+                 hc->reg[(HcRhPortStatus1 + port * 4) / 4] |= PORT_CCS | PORT_CSC;
+-                hc->reg[HcInterruptStatus / 4] |= INTR_RHSC;
++                reg_or(hc, HcInterruptStatus, INTR_RHSC);
+                 fprintf(stderr, "  [OHCI0] pad %d arriving on port %u%c",
+                         s_plugged_pads + 1, port + 1, 10);
+                 fflush(stderr);
+@@ -1151,7 +1279,33 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+              * controller zeroes, so a dword write is what hardware does. */
+             if (hcca)
+                 wr32(hcca + 0x80, hc->reg[HcFmNumber / 4]);
+-            hc->reg[HcInterruptStatus / 4] |= INTR_SF;
++            reg_or(hc, HcInterruptStatus, INTR_SF);
++        }
++
++        /* Recovery: a done queue published (HcDoneHead set) with WDH clear.
++         * The acknowledgement zeroes HcDoneHead before it clears WDH, and
++         * only this thread publishes, so outside a lost update that state
++         * cannot last a whole tick. Should it ever (a driver clearing WDH
++         * without the head, anything not seen yet), WDH is raised again
++         * after two ticks so the driver retires the queue and re-arms the
++         * pad, instead of the controls stopping for the rest of the run. */
++        {
++            static unsigned orphan;
++            if (hc->reg[HcDoneHead / 4]
++                && !(__atomic_load_n(&hc->reg[HcInterruptStatus / 4], __ATOMIC_SEQ_CST) & INTR_WDH)) {
++                if (++orphan >= 2) {
++                    static int said;
++                    if (said++ < 20) {
++                        fprintf(stderr, "  [OHCI%d] done queue %08X published without WDH; raising it again\n",
++                                hc->index, hc->reg[HcDoneHead / 4]);
++                        fflush(stderr);
++                    }
++                    reg_or(hc, HcInterruptStatus, INTR_WDH);
++                    orphan = 0;
++                }
++            } else {
++                orphan = 0;
++            }
+         }
+ 
+         /* Be the bus master. ControlListEnable in HcControl says the driver
+@@ -1236,6 +1390,15 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
           * guest's critical section; the pathological case costs a delay
           * instead of the device. */
          if (xbox_IrqlBlocksInterrupts() && ++held_off <= OHCI_IRQ_HOLDOFF) {
@@ -8241,7 +8365,7 @@ index 63bec1f..7bfa2a0 100644
              if (!held_off_warned) {
                  held_off_warned = 1;
                  fprintf(stderr, "  [OHCI%d] irq held off by guest IRQL "
-@@ -1251,7 +1367,11 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1251,7 +1414,11 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
                      "delivering anyway\n", hc->index, xbox_IrqlRaisedCount());
              fflush(stderr);
          }
@@ -8253,7 +8377,7 @@ index 63bec1f..7bfa2a0 100644
  
          /* A stuck source is one the handler never clears. Repeating the
           * same status value is not that.
-@@ -1268,11 +1388,17 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1268,11 +1435,17 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
           * register at all between one delivery and the next. */
          if (status == last_status && hc->ack_seq == last_ack) {
              if (++repeats > 200) {
@@ -8273,7 +8397,7 @@ index 63bec1f..7bfa2a0 100644
              }
          } else {
              last_status = status;
-@@ -1319,7 +1445,7 @@ void xbox_OhciInit(void)
+@@ -1319,7 +1492,7 @@ void xbox_OhciInit(void)
      ohci_reset(&s_hc[0], XBOX_OHCI0_BASE, 0);
      ohci_reset(&s_hc[1], XBOX_OHCI1_BASE, 1);
  
