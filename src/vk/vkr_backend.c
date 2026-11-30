@@ -368,6 +368,11 @@ static void *flip_thread(void *unused)
         s_job_head = (s_job_head + 1) % 4;
         s_job_n--;
         pthread_mutex_unlock(&s_job_lock);
+        {
+            /* this frame's guest-memory write is done (see g_gpu_jobs_queued) */
+            extern volatile uint32_t g_gpu_jobs_retired;
+            __atomic_store_n(&g_gpu_jobs_retired, g_gpu_jobs_retired + 1u, __ATOMIC_RELEASE);
+        }
         vkr_frame_release(s_vk, j.slot);
     }
     return NULL;
@@ -2492,8 +2497,31 @@ static void progs_flip(void)
 /* The draw with the vertex program left to the GPU. Declined (so the CPU
  * runs it and calls be_draw) for other surfaces, and while a trace that needs
  * the transformed vertices is on. */
+static int be_draw_vsh_rows(const Nv2aTarget *t, uint32_t prim, const float *in, uint32_t nu,
+                            const uint32_t *vmap, uint32_t n, const Nv2aVshProgram *p);
+
 static int be_draw_vsh(const Nv2aTarget *t, uint32_t prim, const float *in, uint32_t n,
                        const Nv2aVshProgram *p)
+{
+    return be_draw_vsh_rows(t, prim, in, n, NULL, n, p);
+}
+
+/* Nv2aBackend.draw_vsh_idx: each distinct vertex fetched, copied and
+ * uploaded once, drawn indexed (RECOMP_VSH_INDEXED, nv2a_pb_exec.c; SSX3NX's
+ * be_draw_vsh_rows). Without it every GPU-program draw took the expanded
+ * path: a full row of float4 inputs per index -- fetch_inputs_plan ~12-14%
+ * of the executor, a memcpy per repeated vertex, and several times the rows
+ * to copy into the staging buffer in vkr_draw_vsh (2026-11-30, NBA matches at
+ * stock clocks). in has nu rows; vmap maps the batch's n positions to them.
+ * Every helper below that reads `in` reads vertex 0 -- row 0 in both forms. */
+static int be_draw_vsh_idx(const Nv2aTarget *t, uint32_t prim, const float *in, uint32_t nu,
+                           const uint32_t *vmap, uint32_t n, const Nv2aVshProgram *p)
+{
+    return be_draw_vsh_rows(t, prim, in, nu, vmap, n, p);
+}
+
+static int be_draw_vsh_rows(const Nv2aTarget *t, uint32_t prim, const float *in, uint32_t nu,
+                            const uint32_t *vmap, uint32_t n, const Nv2aVshProgram *p)
 {
     uint32_t *idx, k = 0, topo;
     int offscreen;
@@ -2515,6 +2543,11 @@ static int be_draw_vsh(const Nv2aTarget *t, uint32_t prim, const float *in, uint
         return 0;
     if (!k)
         return 1;
+    if (vmap) {                         /* positions -> rows of `in` */
+        uint32_t j;
+        for (j = 0; j < k; j++)
+            idx[j] = vmap[idx[j]];
+    }
     {
         VkrDrawState st;
         double t2;
@@ -2575,7 +2608,7 @@ static int be_draw_vsh(const Nv2aTarget *t, uint32_t prim, const float *in, uint
             progs_note(p->hash, vsh_first_w(in, p, &z0));
         }
         t2 = s_stats ? now_ms() : 0;
-        if (!vkr_draw_vsh(s_vk, in, n, p->nin, &p->ins[0][0], p->nins, p->hash, p->consts,
+        if (!vkr_draw_vsh(s_vk, in, nu, p->nin, &p->ins[0][0], p->nins, p->hash, p->consts,
                           idx, k, &st))
             return 0;
         if (s_stats) { s_t[3] += now_ms() - t2; s_n[0]++; }
@@ -2873,8 +2906,15 @@ static void be_flip(const Nv2aTarget *t)
     j.offset = t->color_offset; j.pitch = t->pitch;
     j.x = 0; j.y = 0; j.w = s_w; j.h = s_h;
     pthread_mutex_lock(&s_job_lock);
-    s_jobs[(s_job_head + s_job_n) % 4] = j;  /* <= VKR_FRAMES pending: never full */
+    s_jobs[(s_job_head + s_job_n) % 4] = j;  /* <= nframes (<= VKR_FRAMES_MAX = 4) pending: never full */
     s_job_n++;
+    {
+        /* the toolkit's contiguous allocator holds a freed block back until
+         * the copies queued before the free have landed (contig_ready in
+         * xbox_memory_layout.c): this frame writes guest memory later */
+        extern volatile uint32_t g_gpu_jobs_queued;
+        g_gpu_jobs_queued++;
+    }
     pthread_cond_signal(&s_job_cond);
     pthread_mutex_unlock(&s_job_lock);
     s_dirty = 0;
@@ -2883,7 +2923,7 @@ static void be_flip(const Nv2aTarget *t)
     follow_window();
 }
 
-static const Nv2aBackend s_backend = {be_draw, be_clear, be_flip, be_draw_vsh};
+static const Nv2aBackend s_backend = {be_draw, be_clear, be_flip, be_draw_vsh, be_draw_vsh_idx};
 
 /* nv2a_tex_hash_skip: the same tests bind_textures makes before it looks a
  * texture up by its hash -- a drawn render target's offscreen image, the main

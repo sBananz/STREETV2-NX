@@ -250,6 +250,7 @@ static const struct { const char *tag; int level; } k_tags[] = {
      * where every guest thread is and a sample of the GAME thread; [HOTPC] is
      * the same sample when asked for (L3+R3) or a thread is pinned */
     {"[STALL]", LOG_WARN}, {"[THREADS]", LOG_WARN}, {"[HOTPC]", LOG_WARN},
+    {"[APU] frame thread", LOG_WARN},   /* the APU frame-thread watchdog (apu_xaudio2.c) */
     {"[KERNEL]", LOG_TRACE}, {"[CS]", LOG_TRACE}, {"[PATH]", LOG_TRACE}, {"[FILE]", LOG_TRACE},
     {"[HEAP]", LOG_TRACE}, {"[BRIDGE]", LOG_TRACE}, {"[OHCI", LOG_TRACE}, {"[USB", LOG_TRACE},
     {"[DPC]", LOG_TRACE}, {"[D3D] frame size", LOG_TRACE},

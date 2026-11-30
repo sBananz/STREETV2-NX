@@ -322,6 +322,20 @@ void nx_clocks(void)
 
 /* ── Display, message box ───────────────────────────────────────────── */
 
+/* The calling thread below every guest thread (0x3B): Horizon does not
+ * time-slice threads of one priority, so a pipeline compile at 0x3B kept a
+ * core from the game's own 0x3B threads for seconds at a time -- the APU's
+ * DPC thread sat 1.1 s in the middle of its work and the match ran at 9-17
+ * FPS while vertex programs compiled (2026-11-30). Returns the svc result;
+ * the priority stays as it was when the process may not go that low. */
+int nx_thread_lowest_priority(void)
+{
+    Result rc = svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3F);
+    if (R_FAILED(rc))
+        rc = svcSetThreadPriority(CUR_THREAD_HANDLE, 0x3C);
+    return (int)rc;
+}
+
 void nx_display_size(int *w, int *h)
 {
     *w = 1920;
@@ -503,6 +517,11 @@ void nx_host_init(void)
     }
     printf("NBA Street Vol. 2 (NBASV2NX) starting: %s\n", s_argv0);
     nx_env_load();
+    /* How long the console has been up: the clock the APU paced itself on
+     * overflowed at 2.56 h of it (toolkit qemu_shim.h qemu_qpc_scale), and
+     * the sound stopped for good at that moment (2026-11-30). */
+    printf("[clock] console up %.2f h (system tick)\n",
+           (double)armTicksToNs(armGetSystemTick()) / 3.6e12);
     {
         static Thread t;
         if (R_SUCCEEDED(threadCreate(&t, log_sync_thread, NULL, NULL, 0x4000, 0x2A, 2)))

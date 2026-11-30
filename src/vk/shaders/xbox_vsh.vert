@@ -4,7 +4,16 @@
  * nv2a_vsh_run (toolkit nv2a_vsh_interp.c), reading the program in
  * nv2a_vsh_export's format, the 192 constants and the vertex's packed inputs
  * from the frame's upload buffer. The output is the same post-program vertex
- * xbox.vert gets from the CPU path, and leaves the same way. */
+ * xbox.vert gets from the CPU path, and leaves the same way.
+ *
+ * VSH_SPEC (xbox_vsh_spec): the same steps with the program's words as
+ * specialization constants (constant_id 5*i .. 5*i+4: instruction i's words
+ * 0-4), unrolled, so the driver folds the interpreter down to the program
+ * itself and R[] / O[] become registers. The interpreting loop kept them in
+ * local memory and fetched and decoded every instruction for every vertex:
+ * ~15 ms of a 20 ms frame in NBA matches at the stock 384 MHz, whatever the
+ * resolution (2026-11-30). Words after the final instruction are 0, a no-op
+ * step (vkr.c vprog_id). */
 
 layout(std430, set = 0, binding = 5) readonly buffer F { vec4 f[]; };
 layout(std430, set = 0, binding = 5) readonly buffer U { uvec4 u[]; };
@@ -140,6 +149,194 @@ vec4 ilu(uint op, vec4 c)
     return c;
 }
 
+/* One instruction: ctl = word 0, oa = word 1 (output address), wa / wb / wc =
+ * the A, B, C source words (2, 3, 4). */
+void vstep(uint ctl, uint oa, uint wa, uint wb, uint wc, uint vbase)
+{
+    uint mop = ctl & 15u, iop = (ctl >> 4) & 7u;
+    uint mmask = (ctl >> 8) & 15u, imask = (ctl >> 12) & 15u;
+    uint tdst = (ctl >> 16) & 15u, omask = (ctl >> 20) & 15u;
+    vec4 a = src(wa, vbase), b = src(wb, vbase), c = src(wc, vbase);
+    vec4 mr = vec4(0.0), ir = vec4(0.0);
+    if (mop != 0u)
+        mr = mac(mop, a, b, c);
+    if (iop != 0u)
+        ir = ilu(iop, c);
+    if (mop != 0u && mop != 13u && mmask != 0u && tdst <= 12u)
+        masked(R[tdst], mr, mmask);
+    if (iop != 0u && imask != 0u) {
+        /* Paired with a MAC op the ILU can only write R1. */
+        uint it = mop != 0u ? 1u : tdst;
+        if (it <= 12u)
+            masked(R[it], ir, imask);
+    }
+    if (omask != 0u) {
+        vec4 v = ((ctl >> 24) & 1u) != 0u ? ir : mr;
+        uint oaddr = oa;
+        if (((ctl >> 25) & 1u) != 0u) {
+            if (oaddr == 0u)
+                masked(R[12], v, omask);
+            else if (oaddr < 13u)
+                masked(O[oaddr], v, omask);
+        }
+        /* writes to c[] never reach here: those programs stay on the CPU */
+    }
+}
+
+#ifdef VSH_SPEC
+/* VSH_STEPS: how many steps this variant has (16, 32, 64 or 136, default
+ * 136); vkr.c picks the shortest that holds the program. The compile time
+ * grows with the steps the driver has to fold away: 136 took ~4 s per
+ * pipeline on the A57 for programs of 7-20 instructions (2026-11-30). */
+#ifndef VSH_STEPS
+#define VSH_STEPS 136
+#endif
+#define VSPEC(n)     layout(constant_id = 5 * n + 0) const uint P##n##_0 = 0u;     layout(constant_id = 5 * n + 1) const uint P##n##_1 = 0u;     layout(constant_id = 5 * n + 2) const uint P##n##_2 = 0u;     layout(constant_id = 5 * n + 3) const uint P##n##_3 = 0u;     layout(constant_id = 5 * n + 4) const uint P##n##_4 = 0u;
+VSPEC(0)
+VSPEC(1)
+VSPEC(2)
+VSPEC(3)
+VSPEC(4)
+VSPEC(5)
+VSPEC(6)
+VSPEC(7)
+VSPEC(8)
+VSPEC(9)
+VSPEC(10)
+VSPEC(11)
+VSPEC(12)
+VSPEC(13)
+VSPEC(14)
+VSPEC(15)
+#if VSH_STEPS > 16
+VSPEC(16)
+VSPEC(17)
+VSPEC(18)
+VSPEC(19)
+VSPEC(20)
+VSPEC(21)
+VSPEC(22)
+VSPEC(23)
+VSPEC(24)
+VSPEC(25)
+VSPEC(26)
+VSPEC(27)
+VSPEC(28)
+VSPEC(29)
+VSPEC(30)
+VSPEC(31)
+#endif
+#if VSH_STEPS > 32
+VSPEC(32)
+VSPEC(33)
+VSPEC(34)
+VSPEC(35)
+VSPEC(36)
+VSPEC(37)
+VSPEC(38)
+VSPEC(39)
+VSPEC(40)
+VSPEC(41)
+VSPEC(42)
+VSPEC(43)
+VSPEC(44)
+VSPEC(45)
+VSPEC(46)
+VSPEC(47)
+VSPEC(48)
+VSPEC(49)
+VSPEC(50)
+VSPEC(51)
+VSPEC(52)
+VSPEC(53)
+VSPEC(54)
+VSPEC(55)
+VSPEC(56)
+VSPEC(57)
+VSPEC(58)
+VSPEC(59)
+VSPEC(60)
+VSPEC(61)
+VSPEC(62)
+VSPEC(63)
+#endif
+#if VSH_STEPS > 64
+VSPEC(64)
+VSPEC(65)
+VSPEC(66)
+VSPEC(67)
+VSPEC(68)
+VSPEC(69)
+VSPEC(70)
+VSPEC(71)
+VSPEC(72)
+VSPEC(73)
+VSPEC(74)
+VSPEC(75)
+VSPEC(76)
+VSPEC(77)
+VSPEC(78)
+VSPEC(79)
+VSPEC(80)
+VSPEC(81)
+VSPEC(82)
+VSPEC(83)
+VSPEC(84)
+VSPEC(85)
+VSPEC(86)
+VSPEC(87)
+VSPEC(88)
+VSPEC(89)
+VSPEC(90)
+VSPEC(91)
+VSPEC(92)
+VSPEC(93)
+VSPEC(94)
+VSPEC(95)
+VSPEC(96)
+VSPEC(97)
+VSPEC(98)
+VSPEC(99)
+VSPEC(100)
+VSPEC(101)
+VSPEC(102)
+VSPEC(103)
+VSPEC(104)
+VSPEC(105)
+VSPEC(106)
+VSPEC(107)
+VSPEC(108)
+VSPEC(109)
+VSPEC(110)
+VSPEC(111)
+VSPEC(112)
+VSPEC(113)
+VSPEC(114)
+VSPEC(115)
+VSPEC(116)
+VSPEC(117)
+VSPEC(118)
+VSPEC(119)
+VSPEC(120)
+VSPEC(121)
+VSPEC(122)
+VSPEC(123)
+VSPEC(124)
+VSPEC(125)
+VSPEC(126)
+VSPEC(127)
+VSPEC(128)
+VSPEC(129)
+VSPEC(130)
+VSPEC(131)
+VSPEC(132)
+VSPEC(133)
+VSPEC(134)
+VSPEC(135)
+#endif
+#define VSTEP(n) vstep(P##n##_0, P##n##_1, P##n##_2, P##n##_3, P##n##_4, vbase);
+#endif
+
 void main()
 {
     uint vbase = pc.in_base + uint(gl_VertexIndex) * pc.nin;
@@ -151,41 +348,159 @@ void main()
     O[9].w = 1.0; O[10].w = 1.0; O[11].w = 1.0; O[12].w = 1.0;
     a0 = 0;
 
+#ifdef VSH_SPEC
+    VSTEP(0)
+    VSTEP(1)
+    VSTEP(2)
+    VSTEP(3)
+    VSTEP(4)
+    VSTEP(5)
+    VSTEP(6)
+    VSTEP(7)
+    VSTEP(8)
+    VSTEP(9)
+    VSTEP(10)
+    VSTEP(11)
+    VSTEP(12)
+    VSTEP(13)
+    VSTEP(14)
+    VSTEP(15)
+#if VSH_STEPS > 16
+    VSTEP(16)
+    VSTEP(17)
+    VSTEP(18)
+    VSTEP(19)
+    VSTEP(20)
+    VSTEP(21)
+    VSTEP(22)
+    VSTEP(23)
+    VSTEP(24)
+    VSTEP(25)
+    VSTEP(26)
+    VSTEP(27)
+    VSTEP(28)
+    VSTEP(29)
+    VSTEP(30)
+    VSTEP(31)
+#endif
+#if VSH_STEPS > 32
+    VSTEP(32)
+    VSTEP(33)
+    VSTEP(34)
+    VSTEP(35)
+    VSTEP(36)
+    VSTEP(37)
+    VSTEP(38)
+    VSTEP(39)
+    VSTEP(40)
+    VSTEP(41)
+    VSTEP(42)
+    VSTEP(43)
+    VSTEP(44)
+    VSTEP(45)
+    VSTEP(46)
+    VSTEP(47)
+    VSTEP(48)
+    VSTEP(49)
+    VSTEP(50)
+    VSTEP(51)
+    VSTEP(52)
+    VSTEP(53)
+    VSTEP(54)
+    VSTEP(55)
+    VSTEP(56)
+    VSTEP(57)
+    VSTEP(58)
+    VSTEP(59)
+    VSTEP(60)
+    VSTEP(61)
+    VSTEP(62)
+    VSTEP(63)
+#endif
+#if VSH_STEPS > 64
+    VSTEP(64)
+    VSTEP(65)
+    VSTEP(66)
+    VSTEP(67)
+    VSTEP(68)
+    VSTEP(69)
+    VSTEP(70)
+    VSTEP(71)
+    VSTEP(72)
+    VSTEP(73)
+    VSTEP(74)
+    VSTEP(75)
+    VSTEP(76)
+    VSTEP(77)
+    VSTEP(78)
+    VSTEP(79)
+    VSTEP(80)
+    VSTEP(81)
+    VSTEP(82)
+    VSTEP(83)
+    VSTEP(84)
+    VSTEP(85)
+    VSTEP(86)
+    VSTEP(87)
+    VSTEP(88)
+    VSTEP(89)
+    VSTEP(90)
+    VSTEP(91)
+    VSTEP(92)
+    VSTEP(93)
+    VSTEP(94)
+    VSTEP(95)
+    VSTEP(96)
+    VSTEP(97)
+    VSTEP(98)
+    VSTEP(99)
+    VSTEP(100)
+    VSTEP(101)
+    VSTEP(102)
+    VSTEP(103)
+    VSTEP(104)
+    VSTEP(105)
+    VSTEP(106)
+    VSTEP(107)
+    VSTEP(108)
+    VSTEP(109)
+    VSTEP(110)
+    VSTEP(111)
+    VSTEP(112)
+    VSTEP(113)
+    VSTEP(114)
+    VSTEP(115)
+    VSTEP(116)
+    VSTEP(117)
+    VSTEP(118)
+    VSTEP(119)
+    VSTEP(120)
+    VSTEP(121)
+    VSTEP(122)
+    VSTEP(123)
+    VSTEP(124)
+    VSTEP(125)
+    VSTEP(126)
+    VSTEP(127)
+    VSTEP(128)
+    VSTEP(129)
+    VSTEP(130)
+    VSTEP(131)
+    VSTEP(132)
+    VSTEP(133)
+    VSTEP(134)
+    VSTEP(135)
+#endif
+#else
     for (uint s = 0u; s < 136u; s++) {
         uvec4 i0 = u[pc.prog_base + 2u * s];
         uvec4 i1 = u[pc.prog_base + 2u * s + 1u];
         uint ctl = i0.x;
-        uint mop = ctl & 15u, iop = (ctl >> 4) & 7u;
-        uint mmask = (ctl >> 8) & 15u, imask = (ctl >> 12) & 15u;
-        uint tdst = (ctl >> 16) & 15u, omask = (ctl >> 20) & 15u;
-        vec4 a = src(i0.z, vbase), b = src(i0.w, vbase), c = src(i1.x, vbase);
-        vec4 mr = vec4(0.0), ir = vec4(0.0);
-        if (mop != 0u)
-            mr = mac(mop, a, b, c);
-        if (iop != 0u)
-            ir = ilu(iop, c);
-        if (mop != 0u && mop != 13u && mmask != 0u && tdst <= 12u)
-            masked(R[tdst], mr, mmask);
-        if (iop != 0u && imask != 0u) {
-            /* Paired with a MAC op the ILU can only write R1. */
-            uint it = mop != 0u ? 1u : tdst;
-            if (it <= 12u)
-                masked(R[it], ir, imask);
-        }
-        if (omask != 0u) {
-            vec4 v = ((ctl >> 24) & 1u) != 0u ? ir : mr;
-            uint oaddr = i0.y;
-            if (((ctl >> 25) & 1u) != 0u) {
-                if (oaddr == 0u)
-                    masked(R[12], v, omask);
-                else if (oaddr < 13u)
-                    masked(O[oaddr], v, omask);
-            }
-            /* writes to c[] never reach here: those programs stay on the CPU */
-        }
+        vstep(ctl, i0.y, i0.z, i0.w, i1.x, vbase);
         if (((ctl >> 26) & 1u) != 0u)
             break;
     }
+#endif
 
     vec4 pos = R[12];
     float w = pos.w;

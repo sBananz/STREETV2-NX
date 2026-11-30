@@ -30,7 +30,10 @@
  *                  NBASV2NX_ICONS_MENU_AB=0 = by position everywhere (B A Y
  *                  X, menu prompts B / A; no Controls swap). With
  *                  NBASV2NX_MENU_AB=0: B A Y X.
- *   triggers       ZL, ZR (with NBASV2NX_SHOULDER_TURBO, L / R press them too)
+ *   triggers       L, R with NBASV2NX_SHOULDER_TURBO (the default: L / R / ZL /
+ *                  ZR all press them, and L / R are the shoulders the prompts
+ *                  name -- the Gamebreaker reads L + R + shoot); ZL, ZR
+ *                  without it (2026-11-30)
  *   thumbsticks    a stick cap with L / R (the Switch's own stick prompt)
  *   Black, White   L+R (shoulder turbo: any two of L/R/ZL/ZR), else L, R
  *   Back, Start    -, +
@@ -328,8 +331,8 @@ static void labels_set(void)
     s_icons[I_B].label = ps2 || menu_ab ? "B" : "A";
     s_icons[I_X].label = ps2 ? "X" : "Y";
     s_icons[I_Y].label = ps2 ? "Y" : "X";
-    s_icons[I_LS].label = "ZL";
-    s_icons[I_RS].label = "ZR";
+    s_icons[I_LS].label = turbo ? "L" : "ZL";   /* triggers (see the top) */
+    s_icons[I_RS].label = turbo ? "R" : "ZR";
     s_icons[I_LB].label = s_icons[I_LP].label = "L";      /* sticks: L / R on the cap */
     s_icons[I_RB].label = s_icons[I_RP].label = "R";
     s_icons[I_BLACK].label = turbo ? "L+R" : "L";

@@ -16,6 +16,10 @@
 #include "xbox_frag_tags_spv.h"
 #include "xbox_frag_wdepth_tags_spv.h"
 #include "xbox_vsh_vert_spv.h"
+#include "xbox_vsh_spec_spv.h"
+#include "xbox_vsh_spec16_spv.h"
+#include "xbox_vsh_spec32_spv.h"
+#include "xbox_vsh_spec64_spv.h"
 #include "crt_vert_spv.h"
 #include "crt_frag_spv.h"
 #include "scene_frag_spv.h"
@@ -53,9 +57,25 @@ static double vkr_now_ms(void)
  * buffer full", a flicker of missing pieces). A replacement that does not
  * fit waits for the next frame; the original texture shows until then. */
 #define VKR_DRAW_RESERVE (12u << 20)
-#define VKR_FRAMES 2                    /* frames in flight */
+/* Frames in flight: c->nframes slots (RECOMP_VKR_FRAMES, 2..VKR_FRAMES_MAX,
+ * default 2). A slot is reused only once its frame is rendered and the FLIP
+ * thread has copied it back (begin_cmd). With 2, the executor could be one
+ * frame ahead of that, and every frame whose GPU work + read-back ran longer
+ * than the executor's own recording stalled it: 2026-11-30, NBASV2NX at stock
+ * clocks, 37-41 FPS matches with the executor ~20% in begin_cmd's wait
+ * (GPU only ~15 ms of a 27 ms frame) and the game in D3D MakeSpace behind it.
+ * A third slot (one more frame's staging buffer and read-back) was tried as
+ * the default: the wait stayed (~14%), FPS did not move, and with a frame
+ * more queued for the screen ~30% of frames found no screen image free
+ * ([VKR] presents). So 2 again; [VKRPIPE] says where the time goes. */
+#define VKR_FRAMES_MAX 4
 #define VKR_SPEC_WORDS 39               /* xbox.frag SPEC + S0..S37 */
 #define VKR_PIPE_INDEX 8192
+/* Vertex programs with their own specialized vertex shader (vprog_id) */
+#define VKR_VPROG_MAX 255
+#define VKR_VPROG_WORDS (136 * 5)       /* xbox_vsh.vert VSH_SPEC: 5 words per instruction */
+/* the vertex stage's map for every program: constant i = word i (set at init) */
+static VkSpecializationMapEntry s_vsme[VKR_VPROG_WORDS];
 
 struct VkrTex {
     uint64_t key;
@@ -72,6 +92,11 @@ struct VkrTex {
 typedef struct {
     VkCommandBuffer cmd;
     VkFence fence;
+    /* Switch swapchain: the frame's screen blit, submitted after cmd so only
+     * it waits for the display's image (vkr_flip_submit); its own fence,
+     * created signalled */
+    VkCommandBuffer prcmd;
+    VkFence prfence;
     VkBuffer buf, rb;
     VkDeviceMemory buf_mem, rb_mem;
     uint8_t *buf_map, *rb_map;
@@ -81,11 +106,14 @@ typedef struct {
     uint8_t *rbh_map;
     int rbh_noncoherent;
     int busy;                       /* submitted, read-back not released yet */
+    double t_submit, t_take, t_done; /* [VKRPIPE]: vkr_flip_submit, FLIP thread took it, fence seen */
     /* RECOMP_VKR_GPUPROF: a timestamp after every draw of the frame */
     VkQueryPool qp;
     uint32_t nq;
     int qreset;
     uint32_t npass;                 /* render passes begun in the frame */
+    int no_cb;                      /* RECOMP_VK_COPYBACK=0: no guest-memory copy of this frame */
+    int pr_q;                       /* the screen blit wrote VKR_PROF_PR0/1 */
     struct VkrProfDraw *meta;
 } VkrFrame;
 
@@ -96,6 +124,9 @@ typedef struct VkrProfDraw {
     float psize;
 } VkrProfDraw;
 #define VKR_PROF_MAX 8192
+/* the screen blit's start and end (vkr_flip_submit), in the frame's pool */
+#define VKR_PROF_PR0 (VKR_PROF_MAX - 2)
+#define VKR_PROF_PR1 (VKR_PROF_MAX - 1)
 
 /* Offscreen GPU targets (vkr_offscreen_use). 8 was too few for NBA Street
  * Vol. 2's Gamebreaker: an 11-surface 512x512 R5G6B5 trail plus the two
@@ -111,7 +142,15 @@ struct VkrContext {
     VkQueue queue;
     uint32_t qfam;
     VkCommandPool pool;
-    VkrFrame fr[VKR_FRAMES];
+    VkrFrame fr[VKR_FRAMES_MAX];
+    int nframes;                    /* slots in use, see VKR_FRAMES_MAX */
+    /* [VKRPIPE] (RECOMP_VKR_STATS): where a frame's time goes after its
+     * submit -- GPU, the FLIP thread's copy-back -- and how long begin_cmd
+     * waits for a slot. 2026-11-30: three slots left the executor's ~20%
+     * begin_cmd wait in place though the GPU timestamps say ~12 ms a frame. */
+    int pipe_on;
+    unsigned pipe_n, pipe_waits;
+    double pipe_gpu, pipe_gpu_max, pipe_late, pipe_copy, pipe_copy_max, pipe_wait, pipe_wait_max;
     int cur;                        /* the frame being recorded */
     pthread_mutex_t lock;           /* fr[].busy */
     pthread_cond_t freed;
@@ -128,6 +167,14 @@ struct VkrContext {
     VkPipelineLayout layout;
     VkShaderModule vs, fs, fs_wdepth, vs_vsh;  /* fs_wdepth: W-buffered draws */
     VkShaderModule fs_tags[2];                 /* fs, fs_wdepth with rider tags (TAGS) */
+    VkShaderModule vs_vspec[4];                /* xbox_vsh.vert VSH_SPEC, 16/32/64/136 steps (vprog_id) */
+    /* The vertex programs seen (RECOMP_VKR_VSH_SPEC, default on): key[5] >> 8
+     * of a pipeline is one of these + 1, and its vertex shader is specialized
+     * to that program. Entries are written once, before any pipeline that
+     * uses them is queued for the worker. */
+    struct VkrVprog { uint32_t hash, n, len; uint32_t w[VKR_VPROG_WORDS]; } *vprog;  /* len: up to the final instruction */
+    int nvprog, vprog_on;
+    uint32_t vprog_last_hash, vprog_last_n, vprog_last_id;
     int dual_src;                              /* dualSrcBlend enabled */
     int tags;                                  /* rider tags on: main-target draws write theirs to alpha */
 
@@ -265,7 +312,8 @@ struct VkrContext {
     /* RECOMP_VKR_GPUPROF=<ms> */
     double prof_thr, ts_period;
     unsigned prof_said;
-    int prof_frame;                 /* RECOMP_VKR_GPUPROF_FRAME=1: frame start/end only */
+    int prof_frame;                 /* frame start/end only (default; RECOMP_VKR_GPUPROF_DRAWS=1: every draw) */
+    uint64_t prof_prev_end, prof_prev_start;  /* the previous frame's last GPU timestamp / first */
     float vsh_consts[192][4];
 
     /* RECOMP_CRT=1: CRT post-process of the full-resolution image (crt.frag).
@@ -309,9 +357,18 @@ struct VkrContext {
      * hands it back and the read-back path carries on. */
     int present;                    /* wanted, and the surface exists */
     volatile int pr_on;             /* the swapchain is live */
+    int no_copyback;                /* RECOMP_VK_COPYBACK=0 (with the swapchain only) */
     int pr_stop;                    /* failing: back to the CPU presenter at the next flip */
     int pr_recreate;                /* out of date: rebuild the swapchain */
     unsigned pr_fails, pr_frames;
+    /* pr_acquire_ready: an image acquired with a fence and held until the
+     * display has really handed it back (RECOMP_VK_PRESENT_WAIT=1: the old
+     * semaphore wait on the queue) */
+    int pr_wait_mode;               /* -1 unread, 0 fence (default), 1 semaphore */
+    VkFence acq_fence;
+    int pr_held;                    /* acq_fence pending for image pr_held_ii */
+    uint32_t pr_held_ii, pr_held_flips;
+    unsigned pr_shown, pr_skipped;  /* flips since the last [VKR] presents line */
     VkSurfaceKHR surf;
     VkSwapchainKHR swap;
     VkFormat swap_fmt;
@@ -320,7 +377,7 @@ struct VkrContext {
     VkImage swap_img[8];
     VkImageView swap_view[8];
     VkSemaphore swap_done[8];       /* rendered: presentation may start (per image) */
-    VkSemaphore acq[VKR_FRAMES];    /* image acquired (per frame slot) */
+    VkSemaphore acq[VKR_FRAMES_MAX];    /* image acquired (per frame slot) */
     VkDescriptorSetLayout pr_dsl;
     VkPipelineLayout pr_layout;
     VkPipeline pr_pipe;
@@ -447,7 +504,7 @@ static void wait_all_free(VkrContext *c)
 {
     int i;
     pthread_mutex_lock(&c->lock);
-    for (i = 0; i < VKR_FRAMES; i++)
+    for (i = 0; i < c->nframes; i++)
         while (c->fr[i].busy)
             pthread_cond_wait(&c->freed, &c->lock);
     pthread_mutex_unlock(&c->lock);
@@ -698,6 +755,29 @@ static int make_layout(VkrContext *c)
     c->fs = shader(c, xbox_frag_spv, xbox_frag_spv_len);
     c->fs_wdepth = shader(c, xbox_frag_wdepth_spv, xbox_frag_wdepth_spv_len);
     c->vs_vsh = shader(c, xbox_vsh_vert_spv, xbox_vsh_vert_spv_len);
+    {
+        /* RECOMP_VKR_VSH_SPEC=0: every GPU vertex program interpreted */
+        const char *e = getenv("RECOMP_VKR_VSH_SPEC");
+        c->vprog_on = !(e && *e == '0');
+        if (c->vprog_on) {
+            int k;
+            for (k = 0; k < VKR_VPROG_WORDS; k++) {
+                s_vsme[k].constantID = (uint32_t)k;
+                s_vsme[k].offset = (uint32_t)(k * 4);
+                s_vsme[k].size = 4;
+            }
+            c->vs_vspec[0] = shader(c, xbox_vsh_spec16_spv, xbox_vsh_spec16_spv_len);
+            c->vs_vspec[1] = shader(c, xbox_vsh_spec32_spv, xbox_vsh_spec32_spv_len);
+            c->vs_vspec[2] = shader(c, xbox_vsh_spec64_spv, xbox_vsh_spec64_spv_len);
+            c->vs_vspec[3] = shader(c, xbox_vsh_spec_spv, xbox_vsh_spec_spv_len);
+            c->vprog = (struct VkrVprog *)calloc(VKR_VPROG_MAX, sizeof *c->vprog);
+            if (!c->vs_vspec[0] || !c->vs_vspec[1] || !c->vs_vspec[2] || !c->vs_vspec[3] || !c->vprog)
+                c->vprog_on = 0;
+        }
+        fprintf(stderr, "[VKR] vertex programs: %s (RECOMP_VKR_VSH_SPEC)\n",
+                c->vprog_on ? "a specialized shader each, interpreted until it is built"
+                            : "interpreted on the GPU");
+    }
     if (!c->vs || !c->fs || !c->fs_wdepth || !c->vs_vsh) { fprintf(stderr, "[VKR] shader module failed\n"); return 0; }
     if (c->dual_src) {
         c->fs_tags[0] = shader(c, xbox_frag_tags_spv, xbox_frag_tags_spv_len);
@@ -970,10 +1050,21 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
     VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     VkGraphicsPipelineCreateInfo pi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     VkPipeline pipe;
-    int blend = (int)key[0], gpu_vsh = (int)key[5], w_buffer = (int)(key[7] & 1u), i;
-    uint32_t topology = key[6], write_mask = key[4];
+    int blend = (int)key[0], gpu_vsh = (int)(key[5] & 0xFFu), w_buffer = (int)(key[7] & 1u), i;
+    uint32_t topology = key[6], write_mask = key[4], vid = key[5] >> 8;
+    VkSpecializationInfo vspi;
 
     stg[0].module = gpu_vsh ? c->vs_vsh : c->vs; stg[1].module = w_buffer ? c->fs_wdepth : c->fs;
+    if (gpu_vsh && vid && vid <= (uint32_t)VKR_VPROG_MAX && c->vs_vspec[3]) {
+        /* the shortest variant that holds the program (xbox_vsh.vert VSH_STEPS) */
+        uint32_t len = c->vprog[vid - 1].len;
+        int vi = len <= 16 ? 0 : len <= 32 ? 1 : len <= 64 ? 2 : 3;
+        static const uint32_t steps[4] = {16, 32, 64, 136};
+        vspi.mapEntryCount = steps[vi] * 5; vspi.pMapEntries = s_vsme;
+        vspi.dataSize = sizeof c->vprog[0].w; vspi.pData = c->vprog[vid - 1].w;
+        stg[0].module = c->vs_vspec[vi];
+        stg[0].pSpecializationInfo = &vspi;
+    }
     if (key[7] & 16u)
         stg[1].module = c->fs_tags[w_buffer];
     for (i = 0; i < VKR_SPEC_WORDS; i++) {
@@ -1043,9 +1134,9 @@ static VkPipeline create_pipeline(VkrContext *c, const uint32_t *key)
             fprintf(stderr, "[VKR] pipeline creation failed\n");
             return VK_NULL_HANDLE;
         }
-        fprintf(stderr, "[VKR] pipeline: %.1f ms (blend %u %u/%u eq %u mask %X vsh %u topo %u wdepth %u"
+        fprintf(stderr, "[VKR] pipeline: %.1f ms (blend %u %u/%u eq %u mask %X vsh %u prog %u topo %u wdepth %u"
                 " rc %u stages %u)\n", vkr_now_ms() - t0,
-                key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
+                key[0], key[1], key[2], key[3], key[4], key[5] & 0xFFu, key[5] >> 8, key[6], key[7],
                 key[8], key[8 + 35] & 255u);
 #if defined(__SWITCH__)
         __atomic_add_fetch(&c->pcache_new, 1, __ATOMIC_RELAXED);
@@ -1067,7 +1158,13 @@ static void *pipe_worker(void *arg)
 #if defined(__SWITCH__)
     {
         extern void xbox_nx_thread_name(const char *name);   /* NBASV2NX_CPU_STATS */
+        extern int nx_thread_lowest_priority(void);          /* src/switch/nx_platform.c */
+        int rc;
         xbox_nx_thread_name("VKCOMPILE");
+        /* below the guest threads: compiles take only idle time */
+        rc = nx_thread_lowest_priority();
+        fprintf(stderr, "[VKR] pipeline compiles below the game's threads%s\n",
+                rc ? " -- refused, at the default priority" : "");
     }
 #endif
     pthread_mutex_lock(&c->pj_lock);
@@ -1117,7 +1214,7 @@ static struct PipeEntry *pipe_entry(VkrContext *c, const uint32_t *key)
     if (!(e = (struct PipeEntry *)calloc(1, sizeof *e)))
         return NULL;
     memcpy(e->key, key, sizeof e->key);
-    if (!key[8] || c->spec_sync) {
+    if ((!key[8] && !(key[5] >> 8)) || c->spec_sync) {
         e->pipe = create_pipeline(c, key);
     } else {
         if (!c->pj_started) {
@@ -1148,19 +1245,78 @@ add:
     return e;
 }
 
+/* The entry's pipeline, taking the worker's result if it is done;
+ * VK_NULL_HANDLE while it is still being compiled (or if it failed). */
+static VkPipeline pipe_take(VkrContext *c, const uint32_t *key)
+{
+    struct PipeEntry *e = pipe_entry(c, key);
+    if (!e)
+        return VK_NULL_HANDLE;
+    if (e->pending) {
+        pthread_mutex_lock(&c->pj_lock);
+        if (e->next_job == e) {
+            e->pipe = e->built;
+            e->pending = 0;
+        }
+        pthread_mutex_unlock(&c->pj_lock);
+    }
+    return e->pipe;
+}
+
+/* The vertex program's id for a specialized vertex shader (1..VKR_VPROG_MAX),
+ * 0 = interpreted (off, or the table is full). prog is nins x 8 words
+ * (nv2a_vsh_export); prog_hash identifies it, as for the upload reuse in
+ * vkr_draw_vsh. The table keeps words 0-4 of each instruction up to the
+ * final one and zeros after it: a no-op step in xbox_vsh.vert VSH_SPEC. */
+static uint32_t vprog_id(VkrContext *c, const uint32_t *prog, uint32_t nins, uint32_t prog_hash)
+{
+    struct VkrVprog *v;
+    uint32_t i, n;
+    int k;
+    if (!c->vprog_on)
+        return 0;
+    if (c->vprog_last_id && c->vprog_last_hash == prog_hash && c->vprog_last_n == nins)
+        return c->vprog_last_id;
+    for (k = 0; k < c->nvprog; k++)
+        if (c->vprog[k].hash == prog_hash && c->vprog[k].n == nins)
+            goto hit;
+    if (c->nvprog >= VKR_VPROG_MAX)
+        return 0;
+    v = &c->vprog[c->nvprog];
+    memset(v->w, 0, sizeof v->w);
+    n = nins > 136u ? 136u : nins;
+    for (i = 0; i < n; i++) {
+        memcpy(&v->w[5 * i], prog + 8 * i, 5 * sizeof v->w[0]);
+        if ((prog[8 * i] >> 26) & 1u)
+            break;                      /* the final instruction */
+    }
+    v->hash = prog_hash;
+    v->n = nins;
+    v->len = i < n ? i + 1 : n;
+    k = c->nvprog++;                    /* published before any pipeline uses it */
+    fprintf(stderr, "[VKR] vertex program %d (%u instructions, hash %08X): specialized shader queued\n",
+            k + 1, i < n ? i + 1 : n, prog_hash);
+hit:
+    c->vprog_last_hash = prog_hash;
+    c->vprog_last_n = nins;
+    c->vprog_last_id = (uint32_t)k + 1;
+    return c->vprog_last_id;
+}
+
 /* Pipeline for one blend/write-mask/combiner combination (depth state is
  * dynamic): the specialized one once it is compiled, until then (or if it
- * failed) the interpreting one. */
-static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vsh)
+ * failed) the interpreting one. vid: the vertex program (vprog_id), 0 =
+ * none; its pipeline falls back to the interpreting vertex shader with the
+ * same fragment specialization, then to both interpreted. */
+static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vsh, uint32_t vid)
 {
     uint32_t key[8 + VKR_SPEC_WORDS];
-    struct PipeEntry *e;
     VkPipeline p;
 
     key[0] = (uint32_t)st->blend_enable; key[1] = st->blend_src; key[2] = st->blend_dst;
     key[3] = st->blend_eq; key[4] = st->write_mask;
     if (!st->blend_enable) key[1] = key[2] = key[3] = 0;
-    key[5] = (uint32_t)gpu_vsh;
+    key[5] = (uint32_t)gpu_vsh | (gpu_vsh ? vid << 8 : 0u);
     key[6] = st->topology;
     key[7] = (uint32_t)(st->w_buffer != 0) | (uint32_t)c->samples << 8;  /* + MSAA vs offscreen */
     if (c->tags) {
@@ -1171,21 +1327,17 @@ static VkPipeline get_pipeline(VkrContext *c, const VkrDrawState *st, int gpu_vs
             key[7] |= 32u;
     }
     spec_words(c, st, key + 8);
-    if (!(e = pipe_entry(c, key)))
-        return VK_NULL_HANDLE;
-    if (e->pending) {
-        pthread_mutex_lock(&c->pj_lock);
-        if (e->next_job == e) {
-            e->pipe = e->built;
-            e->pending = 0;
-        }
-        pthread_mutex_unlock(&c->pj_lock);
-    }
-    if ((p = e->pipe) || !key[8])
+    if ((p = pipe_take(c, key)))
         return p;
+    if (key[5] >> 8) {
+        key[5] &= 0xFFu;                /* the interpreting vertex shader */
+        if ((p = pipe_take(c, key)))
+            return p;
+    }
+    if (!key[8])
+        return VK_NULL_HANDLE;
     memset(key + 8, 0, VKR_SPEC_WORDS * sizeof key[0]);
-    e = pipe_entry(c, key);
-    return e ? e->pipe : VK_NULL_HANDLE;
+    return pipe_take(c, key);
 }
 
 static VkSampler get_sampler(VkrContext *c, uint32_t au, uint32_t av, int linear)
@@ -1256,6 +1408,15 @@ VkrContext *vkr_create(void)
         static const char *const iext[2] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_NN_VI_SURFACE_EXTENSION_NAME};
         const char *e = getenv("RECOMP_VK_PRESENT");
         c->present = !(e && *e == '0');
+        /* RECOMP_VK_COPYBACK=0: with the swapchain showing the frame, no
+         * guest-size copy of it into guest memory (the downscale blit, the
+         * read-back and the FLIP thread's 1.5 MB write, ~2.5 ms of it each
+         * frame). For a title that never reads its own framebuffer with the
+         * CPU; screen effects that sample it read the GPU image anyway. */
+        e = getenv("RECOMP_VK_COPYBACK");
+        c->no_copyback = e && *e == '0';
+        if (c->no_copyback)
+            fprintf(stderr, "[VKR] RECOMP_VK_COPYBACK=0: frames are not copied into guest memory\n");
         if (c->present) {
             ii.enabledExtensionCount = 2;
             ii.ppEnabledExtensionNames = iext;
@@ -1321,7 +1482,10 @@ VkrContext *vkr_create(void)
          * x2.25 of 480) or a factor (2 = x2). Default x1. */
         const char *r = getenv("RECOMP_RES");
         double v = r ? atof(r) : 0;
-        c->scale = v >= 240 ? (float)(v / 480.0) : (v >= 1.0 && v <= 8.0) ? (float)v : 1.0f;
+        /* Factors from 0.5: below the guest's lines, for a GPU that cannot
+         * keep up (NBASV2NX at the stock 384 MHz: the GPU is busy the whole
+         * frame in matches); the guest-size copy is then scaled up. */
+        c->scale = v >= 240 ? (float)(v / 480.0) : (v >= 0.5 && v <= 8.0) ? (float)v : 1.0f;
         /* RECOMP_ASPECT (main.c, from RECOMP_WIDESCREEN): a target that
          * wide (16:9, 32:9, ...); the game renders that view squeezed into
          * 640x480 (nbasv2_overrides.c sub_0024EA13). */
@@ -1404,10 +1568,25 @@ VkrContext *vkr_create(void)
     if (vkCreateCommandPool(c->dev, &pci, NULL, &c->pool) != VK_SUCCESS) goto fail;
     cai.commandPool = c->pool; cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cai.commandBufferCount = 1;
-    for (f = 0; f < VKR_FRAMES; f++) {
+    {
+        const char *e = getenv("RECOMP_VKR_FRAMES");
+        c->nframes = e && *e ? atoi(e) : 2;
+        e = getenv("RECOMP_VKR_STATS");
+        c->pipe_on = e && *e && *e != '0';
+        if (c->nframes < 2) c->nframes = 2;
+        if (c->nframes > VKR_FRAMES_MAX) c->nframes = VKR_FRAMES_MAX;
+        fprintf(stderr, "[VKR] %d frames in flight (RECOMP_VKR_FRAMES)\n", c->nframes);
+    }
+    for (f = 0; f < c->nframes; f++) {
         VkrFrame *fr = &c->fr[f];
         if (vkAllocateCommandBuffers(c->dev, &cai, &fr->cmd) != VK_SUCCESS) goto fail;
         if (vkCreateFence(c->dev, &fi, NULL, &fr->fence) != VK_SUCCESS) goto fail;
+        {
+            VkFenceCreateInfo pfi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            pfi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+            if (vkAllocateCommandBuffers(c->dev, &cai, &fr->prcmd) != VK_SUCCESS) goto fail;
+            if (vkCreateFence(c->dev, &pfi, NULL, &fr->prfence) != VK_SUCCESS) goto fail;
+        }
         if (!make_buffer(c, VKR_BUF_BYTES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
                          | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
                          | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
@@ -1426,9 +1605,29 @@ VkrContext *vkr_create(void)
             VkQueryPoolCreateInfo qpi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
             qpi.queryType = VK_QUERY_TYPE_TIMESTAMP; qpi.queryCount = VKR_PROF_MAX;
             c->prof_thr = atof(e);
-            c->prof_frame = getenv("RECOMP_VKR_GPUPROF_FRAME") != NULL;
+            /* A timestamp at ALL_COMMANDS after every draw drains the GPU
+             * each time (~220 times a frame in NBA matches): the profiler
+             * slowed what it measured. Per draw only when asked. */
+            {
+                const char *d = getenv("RECOMP_VKR_GPUPROF_DRAWS");
+                c->prof_frame = !(d && *d == '1');
+            }
             c->ts_period = pp.limits.timestampPeriod;
-            for (f = 0; f < VKR_FRAMES; f++) {
+#if defined(__SWITCH__)
+            {
+                /* The Switch's GPU timer ticks at 19.2 MHz, but the driver
+                 * converts it to ns as if it were the desktop GPUs' 31.25 MHz,
+                 * so every timestamp read 384/625 of the real time. Measured
+                 * 2026-11-30: menus locked at 50 FPS (20.0 ms) showed "GPU
+                 * frame-to-frame 12.29 ms"; 20.0 / 12.29 = 1.627 = 625/384.
+                 * Before this every [GPUPROF] figure was 39% short (matches:
+                 * "14 ms" of GPU was ~23 ms, the whole frame). RECOMP_VKR_TS_SCALE
+                 * overrides (1 = the driver's figure). */
+                const char *e = getenv("RECOMP_VKR_TS_SCALE");
+                c->ts_period *= e && *e ? atof(e) : 625.0 / 384.0;
+            }
+#endif
+            for (f = 0; f < c->nframes; f++) {
                 if (vkCreateQueryPool(c->dev, &qpi, NULL, &c->fr[f].qp) != VK_SUCCESS
                     || !(c->fr[f].meta = (VkrProfDraw *)calloc(VKR_PROF_MAX, sizeof(VkrProfDraw)))) {
                     c->prof_thr = 0;
@@ -1519,7 +1718,7 @@ static void free_target(VkrContext *c)
     vkDestroyImage(c->dev, c->depth, NULL);
     vkFreeMemory(c->dev, c->color_mem, NULL);
     vkFreeMemory(c->dev, c->depth_mem, NULL);
-    for (f = 0; f < VKR_FRAMES; f++) {
+    for (f = 0; f < c->nframes; f++) {
         vkDestroyBuffer(c->dev, c->fr[f].rb, NULL);
         vkFreeMemory(c->dev, c->fr[f].rb_mem, NULL);
         if (c->fr[f].rbh) {
@@ -1684,6 +1883,14 @@ void vkr_destroy(VkrContext *c)
     vkDestroyShaderModule(c->dev, c->fs, NULL);
     vkDestroyShaderModule(c->dev, c->fs_wdepth, NULL);
     vkDestroyShaderModule(c->dev, c->vs_vsh, NULL);
+    {
+        int k;
+        for (k = 0; k < 4; k++)
+            if (c->vs_vspec[k])
+                vkDestroyShaderModule(c->dev, c->vs_vspec[k], NULL);
+    }
+    free(c->vprog);
+    c->vprog = NULL;
     vkDestroyPipelineLayout(c->dev, c->layout, NULL);
     vkDestroyDescriptorSetLayout(c->dev, c->dsl, NULL);
     if (c->crt_pipe) vkDestroyPipeline(c->dev, c->crt_pipe, NULL);
@@ -1700,10 +1907,11 @@ void vkr_destroy(VkrContext *c)
     if (c->sc_near) vkDestroySampler(c->dev, c->sc_near, NULL);
     if (c->sc_lin) vkDestroySampler(c->dev, c->sc_lin, NULL);
     if (c->sc_fs) vkDestroyShaderModule(c->dev, c->sc_fs, NULL);
-    for (int i = 0; i < VKR_FRAMES; i++) {
+    for (int i = 0; i < c->nframes; i++) {
         vkDestroyBuffer(c->dev, c->fr[i].buf, NULL);
         vkFreeMemory(c->dev, c->fr[i].buf_mem, NULL);
         vkDestroyFence(c->dev, c->fr[i].fence, NULL);
+        if (c->fr[i].prfence) vkDestroyFence(c->dev, c->fr[i].prfence, NULL);
     }
     vkDestroyCommandPool(c->dev, c->pool, NULL);
     vkDestroyDevice(c->dev, NULL);
@@ -1807,7 +2015,7 @@ int vkr_set_target(VkrContext *c, uint32_t w, uint32_t h, float zmax)
         if (!said++)
             fprintf(stderr, "[VKR] CRT needs an internal resolution above the guest's (RECOMP_RES)\n");
     }
-    for (f = 0; f < VKR_FRAMES; f++) {
+    for (f = 0; f < c->nframes; f++) {
         if (!make_buffer_ex(c, (VkDeviceSize)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                             &c->fr[f].rb, &c->fr[f].rb_mem, &map, 1, &c->fr[f].rb_noncoherent))
             return 0;
@@ -1832,7 +2040,7 @@ static void prof_mark(VkrContext *c, const VkrDrawState *st, uint32_t nidx, int 
 {
     VkrFrame *fr = &c->fr[c->cur];
     VkrProfDraw *m;
-    if (c->prof_thr <= 0 || !fr->qreset || fr->nq >= VKR_PROF_MAX || (st && c->prof_frame))
+    if (c->prof_thr <= 0 || !fr->qreset || fr->nq >= VKR_PROF_PR0 || (st && c->prof_frame))
         return;
     m = &fr->meta[fr->nq];
     memset(m, 0, sizeof *m);
@@ -1865,16 +2073,44 @@ static void prof_report(VkrContext *c, int slot)
         return;
     total = (double)(ts[n - 1] - ts[0]) * c->ts_period / 1e6;
     {
-        /* every 120 frames: the GPU frame time's average and maximum */
-        static double sum, mx;
-        static unsigned nf, passes;
+        /* every 120 frames: the GPU frame time's average and maximum, plus
+         * the GPU timeline around it -- the screen blit, and the time from
+         * the previous frame's last GPU work to this frame's first (the GPU
+         * on something else, or idle). 2026-11-30: submit->done was ~30 ms
+         * in matches against ~14 ms here ([VKRPIPE]). */
+        static double sum, mx, blit, gap, gap_mx, period;
+        static unsigned nf, passes, nblit, ngap;
+        uint64_t end = ts[n - 1];
+        double ms = c->ts_period / 1e6;
         sum += total; nf++;
         passes += fr->npass;
         if (total > mx) mx = total;
+        if (fr->pr_q) {
+            uint64_t pq[2];
+            if (vkGetQueryPoolResults(c->dev, fr->qp, VKR_PROF_PR0, 2, sizeof pq, pq, sizeof pq[0],
+                                      VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS
+                && pq[1] >= pq[0] && pq[0] >= ts[n - 1]) {
+                blit += (double)(pq[1] - pq[0]) * ms;
+                nblit++;
+                end = pq[1];
+            }
+            fr->pr_q = 0;
+        }
+        if (c->prof_prev_end && ts[0] >= c->prof_prev_end) {
+            double g = (double)(ts[0] - c->prof_prev_end) * ms;
+            gap += g; ngap++;
+            if (g > gap_mx) gap_mx = g;
+            period += (double)(ts[0] - c->prof_prev_start) * ms;
+        }
+        c->prof_prev_end = end;
+        c->prof_prev_start = ts[0];
         if (nf == 120) {
-            fprintf(stderr, "[GPUPROF] 120 frames: GPU avg %.2f ms, max %.2f ms, %.1f passes\n",
-                    sum / nf, mx, (double)passes / nf);
-            sum = mx = 0; nf = passes = 0;
+            fprintf(stderr, "[GPUPROF] 120 frames: GPU avg %.2f ms, max %.2f ms, %.1f passes"
+                            " | screen blit %.2f ms | GPU elsewhere/idle before a frame avg %.2f max %.2f ms"
+                            " | GPU frame-to-frame %.2f ms\n",
+                    sum / nf, mx, (double)passes / nf, nblit ? blit / nblit : 0.0,
+                    ngap ? gap / ngap : 0.0, gap_mx, ngap ? period / ngap : 0.0);
+            sum = mx = blit = gap = gap_mx = period = 0; nf = passes = nblit = ngap = 0;
         }
     }
     if (total < c->prof_thr || c->prof_said >= 60)
@@ -1912,8 +2148,17 @@ static int begin_cmd(VkrContext *c)
     if (c->recording) return 1;
     /* The frame's previous use must be rendered and read back. */
     pthread_mutex_lock(&c->lock);
-    while (c->fr[c->cur].busy)
-        pthread_cond_wait(&c->freed, &c->lock);
+    if (c->fr[c->cur].busy) {
+        double t0 = c->pipe_on ? vkr_now_ms() : 0;
+        while (c->fr[c->cur].busy)
+            pthread_cond_wait(&c->freed, &c->lock);
+        if (c->pipe_on) {
+            double d = vkr_now_ms() - t0;
+            c->pipe_waits++;
+            c->pipe_wait += d;
+            if (d > c->pipe_wait_max) c->pipe_wait_max = d;
+        }
+    }
     pthread_mutex_unlock(&c->lock);
     CK(vkResetFences(c->dev, 1, &c->fence));
     CK(vkResetCommandBuffer(c->cmd, 0));
@@ -2814,7 +3059,7 @@ int vkr_draw(VkrContext *c, const VkrVertex *v, uint32_t nverts,
     VkPipeline pipe;
     int fresh;
 
-    pipe = get_pipeline(c, st, 0);
+    pipe = get_pipeline(c, st, 0, 0);
     if (!pipe) return 0;
     if (!c->white) {
         static const uint32_t white = 0xFFFFFFFFu;
@@ -2860,7 +3105,7 @@ int vkr_draw_vsh(VkrContext *c, const float *in, uint32_t nverts, uint32_t nin,
     uint32_t pcu[4];
     int fresh;
 
-    pipe = get_pipeline(c, st, 1);
+    pipe = get_pipeline(c, st, 1, vprog_id(c, prog, nins, prog_hash));
     if (!pipe) return 0;
     if (!c->white) {
         static const uint32_t white = 0xFFFFFFFFu;
@@ -3180,6 +3425,11 @@ static void pr_destroy_swap(VkrContext *c)
         if (c->swap_view[i]) vkDestroyImageView(c->dev, c->swap_view[i], NULL);
         c->swap_view[i] = VK_NULL_HANDLE;
     }
+    if (c->pr_held) {                    /* an image acquired, not used yet */
+        vkWaitForFences(c->dev, 1, &c->acq_fence, VK_TRUE, 100000000ull);
+        vkResetFences(c->dev, 1, &c->acq_fence);
+        c->pr_held = 0;
+    }
     if (c->swap) vkDestroySwapchainKHR(c->dev, c->swap, NULL);
     c->swap = VK_NULL_HANDLE;
     c->swap_n = 0;
@@ -3205,9 +3455,17 @@ static int pr_make_swap(VkrContext *c)
     if (c->swap_ext.width == 0xFFFFFFFFu || !c->swap_ext.width || !c->swap_ext.height) {
         c->swap_ext.width = 1280; c->swap_ext.height = 720;
     }
-    /* three: a 30 FPS race never waits for one, and the executor does not
-     * stall on the display */
-    n = 3;
+    /* NBASV2NX: four (RECOMP_VK_SWAP_IMAGES, 2..8). The 50 Hz game on the 60
+     * Hz screen left three short: one on screen, one queued, one the system
+     * had not handed back yet, so the next frame's image came up to a
+     * refresh late. FIFO at 50 into 60 never builds a queue, so the extra
+     * image adds no delay. */
+    {
+        const char *e = getenv("RECOMP_VK_SWAP_IMAGES");
+        n = e ? (uint32_t)atoi(e) : 4;
+        if (n < 2) n = 2;
+        if (n > 8) n = 8;                /* swap_img[8] */
+    }
     if (n < caps.minImageCount) n = caps.minImageCount;
     if (caps.maxImageCount && n > caps.maxImageCount) n = caps.maxImageCount;
     ci.surface = c->surf;
@@ -3334,9 +3592,17 @@ static int pr_make_res(VkrContext *c)
         && !make_image(c, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                        VK_IMAGE_ASPECT_COLOR_BIT, &c->pr_ov, &c->pr_ov_mem, &c->pr_ov_view, PR_OV_W, PR_OV_H))
         return 0;
-    for (f = 0; f < VKR_FRAMES; f++)
+    for (f = 0; f < c->nframes; f++)
         if (!c->acq[f])
             CK(vkCreateSemaphore(c->dev, &si, NULL, &c->acq[f]));
+    if (!c->acq_fence) {
+        VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        CK(vkCreateFence(c->dev, &fci, NULL, &c->acq_fence));
+    }
+    if (c->pr_wait_mode < 0 || !c->pr_wait_mode) {
+        const char *e = getenv("RECOMP_VK_PRESENT_WAIT");
+        c->pr_wait_mode = e && e[0] == '1';
+    }
     return 1;
 }
 
@@ -3401,21 +3667,16 @@ static int pr_upload(VkrContext *c, VkImage img, int valid, const void *px, uint
     return 1;
 }
 
-/* src (sw x sh, in TRANSFER_SRC; left in SHADER_READ_ONLY) onto swapchain
- * image ii, which ends in PRESENT_SRC. */
-static void pr_record(VkrContext *c, VkImage src, VkImageView srcv, uint32_t sw, uint32_t sh, uint32_t ii)
+/* The screen blit in two halves. pr_prepare goes in the frame's own command
+ * buffer: the gamma ramp / overlay uploads (staging in the frame's upload
+ * buffer, which that buffer's fence guards) and src (sw x sh) from
+ * TRANSFER_SRC to SHADER_READ_ONLY. pr_draw goes in the frame's present
+ * command buffer (c->cmd pointed at it): src onto swapchain image ii, which
+ * ends in PRESENT_SRC. */
+static void pr_prepare(VkrContext *c, VkImage src)
 {
     static uint32_t ov_px[PR_OV_W * PR_OV_H], ramp[256];
-    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
-    VkDescriptorImageInfo dii[3];
-    VkWriteDescriptorSet w[3];
-    uint32_t W = c->swap_ext.width, H = c->swap_ext.height;
-    VkViewport vp = {0, 0, (float)W, (float)H, 0.0f, 1.0f};
-    VkRect2D sc = {{0, 0}, {W, H}};
-    struct { float rect[4], ov_size[2], gamma_on, ov_on; } pc;
     unsigned s;
-    int k;
 
     /* the ramp: when the title sets a new one */
     s = xbox_FramebufferGammaSerial();
@@ -3445,6 +3706,20 @@ static void pr_record(VkrContext *c, VkImage src, VkImageView srcv, uint32_t sw,
             VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+}
+
+static void pr_draw(VkrContext *c, VkImageView srcv, uint32_t sw, uint32_t sh, uint32_t ii)
+{
+    VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+    VkDescriptorImageInfo dii[3];
+    VkWriteDescriptorSet w[3];
+    uint32_t W = c->swap_ext.width, H = c->swap_ext.height;
+    VkViewport vp = {0, 0, (float)W, (float)H, 0.0f, 1.0f};
+    VkRect2D sc = {{0, 0}, {W, H}};
+    struct { float rect[4], ov_size[2], gamma_on, ov_on; } pc;
+    int k;
+
     /* the acquire semaphore is waited on at COLOR_ATTACHMENT_OUTPUT */
     barrier(c, c->swap_img[ii], VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -3530,6 +3805,60 @@ static int pr_acquire(VkrContext *c, int slot, uint32_t *ii)
     }
     return 0;
 }
+
+/* The default (RECOMP_VK_PRESENT_WAIT unset or 0): a screen image for this
+ * frame only if the display has already handed one back -- 1 and *ii, else 0
+ * and the frame skips the screen (the game and its read-back are unaffected;
+ * the screen shows the previous frame a refresh longer).
+ *
+ * Why: the queue is in order. With the acquire semaphore waited on in the
+ * queue, a display image the system had not released yet held the frame's
+ * blit, and behind it the next frame's whole render, and behind that the
+ * executor (waiting for a free frame slot) and the game (waiting for
+ * pushbuffer space): NBA matches at stock clocks lost ~6 ms a frame there
+ * (2026-11-29 log: EXEC 24% blocked in begin_cmd, ~42 FPS of 50). So the
+ * image is acquired with a fence, without waiting, held, and used at the
+ * first flip that finds its fence signalled: the blit then waits for
+ * nothing. An image held for 8 flips is waited for, so the screen is never
+ * starved for long. */
+static int pr_acquire_ready(VkrContext *c, uint32_t *ii)
+{
+    VkResult r;
+    if (c->pr_recreate) {
+        vkDeviceWaitIdle(c->dev);
+        if (c->pr_held) {
+            vkWaitForFences(c->dev, 1, &c->acq_fence, VK_TRUE, 100000000ull);
+            c->pr_held = 0;
+        }
+        vkResetFences(c->dev, 1, &c->acq_fence);
+        if (!pr_make_swap(c) || !pr_make_pipe(c)) { c->pr_stop = 1; return 0; }
+    }
+    if (!c->pr_held) {
+        r = vkAcquireNextImageKHR(c->dev, c->swap, 0, VK_NULL_HANDLE, c->acq_fence, &c->pr_held_ii);
+        if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
+            c->pr_held = 1;
+            c->pr_held_flips = 0;
+        } else if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+            c->pr_recreate = 1;
+            return 0;
+        } else if (r == VK_TIMEOUT || r == VK_NOT_READY) {
+            return 0;                     /* every image is still the display's */
+        } else {
+            vk_failed("vkAcquireNextImageKHR", r, __FILE__, __LINE__);
+            if (++c->pr_fails >= 30) c->pr_stop = 1;
+            return 0;
+        }
+    }
+    r = vkGetFenceStatus(c->dev, c->acq_fence);
+    if (r == VK_NOT_READY && ++c->pr_held_flips >= 8)
+        r = vkWaitForFences(c->dev, 1, &c->acq_fence, VK_TRUE, 100000000ull);
+    if (r != VK_SUCCESS)
+        return 0;
+    vkResetFences(c->dev, 1, &c->acq_fence);
+    c->pr_held = 0;
+    *ii = c->pr_held_ii;
+    return 1;
+}
 #endif /* __SWITCH__ */
 
 int vkr_flip_submit(VkrContext *c)
@@ -3597,7 +3926,10 @@ int vkr_flip_submit(VkrContext *c)
     cp.imageExtent.depth = 1;
     pr_src = frame;
     pr_srcv = c->resolved ? c->resolved_view : c->color_view;
-    if (c->scale == 1.0f && c->scale_x == 1.0f) {
+    c->fr[slot].no_cb = c->no_copyback && c->pr_on && !c->crt_in;
+    if (c->fr[slot].no_cb) {
+        /* RECOMP_VK_COPYBACK=0: the swapchain shows the frame, nothing else */
+    } else if (c->scale == 1.0f && c->scale_x == 1.0f) {
         cp.imageExtent.width = c->w; cp.imageExtent.height = c->h;
         vkCmdCopyImageToBuffer(c->cmd, frame, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                c->fr[slot].rb, 1, &cp);
@@ -3637,33 +3969,84 @@ int vkr_flip_submit(VkrContext *c)
                                c->fr[slot].rb, 1, &cp);
     }
 #if defined(__SWITCH__)
-    if (c->pr_on && (pr = pr_acquire(c, slot, &pr_ii)) != 0) {
-        pr_record(c, pr_src, pr_srcv, c->sw, c->sh, pr_ii);   /* frame / crt_out: sw x sh */
+    if (c->pr_on) {
+        pr = c->pr_wait_mode ? pr_acquire(c, slot, &pr_ii) : pr_acquire_ready(c, &pr_ii);
+        if (pr) c->pr_shown++; else c->pr_skipped++;
+        if (c->pr_shown + c->pr_skipped >= 500) {   /* ~10 s at 50 FPS */
+            if (c->pr_skipped)
+                fprintf(stderr, "[VKR] presents: %u shown, %u skipped (no screen image ready)\n",
+                        c->pr_shown, c->pr_skipped);
+            c->pr_shown = c->pr_skipped = 0;
+        }
+    }
+    if (pr) {
+        pr_prepare(c, pr_src);            /* frame / crt_out: sw x sh */
         if (pr_src == c->color)
             color_after = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
 #else
     (void)pr_src; (void)pr_srcv; (void)pr_ii; (void)pr;
 #endif
-    barrier(c, c->color, VK_IMAGE_ASPECT_COLOR_BIT,
-            color_after, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-            VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    /* c->color back to a render target for the next frame -- after the
+     * screen blit when that samples it, so then in the present buffer */
+    if (!pr || color_after != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        barrier(c, c->color, VK_IMAGE_ASPECT_COLOR_BIT,
+                color_after, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     prof_mark(c, NULL, 0, -1);
     CK_FRAME(vkEndCommandBuffer(c->cmd), return -1);
     c->recording = 0;
     si.commandBufferCount = 1; si.pCommandBuffers = &c->cmd;
-#if defined(__SWITCH__)
-    VkPipelineStageFlags pr_ws = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    if (pr) {
-        si.waitSemaphoreCount = 1; si.pWaitSemaphores = &c->acq[slot]; si.pWaitDstStageMask = &pr_ws;
-        si.signalSemaphoreCount = 1; si.pSignalSemaphores = &c->swap_done[pr_ii];
-    }
-#endif
+    /* The frame's own work goes to the GPU with no semaphore: it renders at
+     * once. With the blit in the same submission, its wait for the display's
+     * image (at COLOR_ATTACHMENT_OUTPUT) held back every draw of the frame,
+     * and the in-order queue every frame behind it: NBA matches at stock
+     * clocks swung between 50 FPS (GPU ~10.5 ms a frame) and 37-39 (~16 ms,
+     * most of it the first full-screen quad waiting) as the 50 Hz game and
+     * the 60 Hz screen drifted in phase. The fence is the read-back's. */
     CK_FRAME(vkQueueSubmit(c->queue, 1, &si, c->fence), return -1);
+    c->fr[slot].t_submit = c->pipe_on ? vkr_now_ms() : 0;
 #if defined(__SWITCH__)
+    if (pr) {
+        /* the screen blit: only this waits for the image */
+        VkCommandBufferBeginInfo pbi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        VkSubmitInfo psi = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        VkPipelineStageFlags pr_ws = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        VkCommandBuffer scene_cmd = c->cmd;
+        VkrFrame *fr = &c->fr[slot];
+        /* its last use (nframes flips ago) is long done; the wait is a guard */
+        CK_FRAME(vkWaitForFences(c->dev, 1, &fr->prfence, VK_TRUE, UINT64_MAX), return -1);
+        CK_FRAME(vkResetFences(c->dev, 1, &fr->prfence), return -1);
+        CK_FRAME(vkResetCommandBuffer(fr->prcmd, 0), return -1);
+        pbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        CK_FRAME(vkBeginCommandBuffer(fr->prcmd, &pbi), return -1);
+        c->cmd = fr->prcmd;               /* pr_draw and barrier record into c->cmd */
+        if (c->prof_thr > 0 && c->fr[slot].qreset) {
+            vkCmdWriteTimestamp2(c->cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, c->fr[slot].qp, VKR_PROF_PR0);
+            c->fr[slot].pr_q = 1;
+        }
+        pr_draw(c, pr_srcv, c->sw, c->sh, pr_ii);
+        if (color_after == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            barrier(c, c->color, VK_IMAGE_ASPECT_COLOR_BIT,
+                    color_after, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        if (c->fr[slot].pr_q)
+            vkCmdWriteTimestamp2(c->cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, c->fr[slot].qp, VKR_PROF_PR1);
+        c->cmd = scene_cmd;
+        CK_FRAME(vkEndCommandBuffer(fr->prcmd), return -1);
+        psi.commandBufferCount = 1; psi.pCommandBuffers = &fr->prcmd;
+        if (c->pr_wait_mode) {            /* else the image's fence is already signalled */
+            psi.waitSemaphoreCount = 1; psi.pWaitSemaphores = &c->acq[slot]; psi.pWaitDstStageMask = &pr_ws;
+        }
+        psi.signalSemaphoreCount = 1; psi.pSignalSemaphores = &c->swap_done[pr_ii];
+        CK_FRAME(vkQueueSubmit(c->queue, 1, &psi, fr->prfence), return -1);
+    }
     if (pr) {
         /* NVK's Switch WSI hands the GPU's fence to the display with the
          * buffer (nwindowQueueBuffer): no CPU wait for the frame here */
@@ -3687,7 +4070,7 @@ int vkr_flip_submit(VkrContext *c)
     pthread_mutex_lock(&c->lock);
     c->fr[slot].busy = 1;
     pthread_mutex_unlock(&c->lock);
-    use_frame(c, (slot + 1) % VKR_FRAMES);
+    use_frame(c, (slot + 1) % c->nframes);
     c->fr[c->cur].qreset = 0;   /* its queries are reset when it is next begun */
     c->buf_used = 0;
     c->up_tex = c->up_hd = c->up_draw = 0;
@@ -3711,8 +4094,14 @@ int vkr_flip_submit(VkrContext *c)
 
 const uint8_t *vkr_frame_pixels(VkrContext *c, int slot)
 {
+    if (c->pipe_on)
+        c->fr[slot].t_take = vkr_now_ms();
     CK_FRAME(vkWaitForFences(c->dev, 1, &c->fr[slot].fence, VK_TRUE, UINT64_MAX), return NULL);
+    if (c->pipe_on)
+        c->fr[slot].t_done = vkr_now_ms();
     prof_report(c, slot);
+    if (c->fr[slot].no_cb)
+        return NULL;                      /* RECOMP_VK_COPYBACK=0: nothing was read back */
     if (c->fr[slot].rb_noncoherent) {
         VkMappedMemoryRange mr = {VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
         mr.memory = c->fr[slot].rb_mem; mr.offset = 0; mr.size = VK_WHOLE_SIZE;
@@ -3739,6 +4128,32 @@ const uint8_t *vkr_frame_pixels_full(VkrContext *c, int slot, uint32_t *w, uint3
 
 void vkr_frame_release(VkrContext *c, int slot)
 {
+    if (c->pipe_on && c->fr[slot].t_submit > 0 && c->fr[slot].t_done > 0) {
+        VkrFrame *f = &c->fr[slot];
+        double now = vkr_now_ms(), gpu = f->t_done - f->t_submit, copy = now - f->t_done;
+        c->pipe_n++;
+        c->pipe_gpu += gpu;
+        if (gpu > c->pipe_gpu_max) c->pipe_gpu_max = gpu;
+        /* the fence was already signalled when the FLIP thread got to it:
+         * that thread, not the GPU, was the late one */
+        if (f->t_done - f->t_take < 0.05)
+            c->pipe_late += f->t_take - f->t_submit;
+        c->pipe_copy += copy;
+        if (copy > c->pipe_copy_max) c->pipe_copy_max = copy;
+        f->t_submit = f->t_done = 0;
+        if (c->pipe_n >= 250) {
+            fprintf(stderr, "[VKRPIPE] %u frames (%d slots): submit->done avg %.1f ms max %.1f"
+                            " (FLIP thread late %.1f ms/frame) | copy-back avg %.2f max %.2f |"
+                            " begin_cmd waited %u times, avg %.1f max %.1f ms\n",
+                    c->pipe_n, c->nframes, c->pipe_gpu / c->pipe_n, c->pipe_gpu_max,
+                    c->pipe_late / c->pipe_n, c->pipe_copy / c->pipe_n, c->pipe_copy_max,
+                    c->pipe_waits, c->pipe_waits ? c->pipe_wait / c->pipe_waits : 0.0,
+                    c->pipe_wait_max);
+            c->pipe_n = c->pipe_waits = 0;
+            c->pipe_gpu = c->pipe_gpu_max = c->pipe_late = c->pipe_copy = c->pipe_copy_max = 0;
+            c->pipe_wait = c->pipe_wait_max = 0;
+        }
+    }
     pthread_mutex_lock(&c->lock);
     c->fr[slot].busy = 0;
     pthread_cond_broadcast(&c->freed);

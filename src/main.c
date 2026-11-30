@@ -630,7 +630,30 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
      * A factor, x1.25 of the PAL game's 576 lines = 720 (1280x720 in 16:9):
      * "720" is read as lines of a 480-line frame (x1.50) and rendered 864
      * lines that were then scaled down (twenty-eighth boot: 1280x864). */
+    {
+        /* RECOMP_RES_HANDHELD / RECOMP_RES_DOCKED: the factor for the mode
+         * the console boots in, when RECOMP_RES itself is not set (set at
+         * boot: the targets keep that size until the next start). With the
+         * specialized vertex shaders 1.25 = 720 lines holds matches at 50 FPS
+         * at the stock handheld clocks (1020/384 MHz, 2026-11-30). */
+        extern void nx_display_size(int *w, int *h);
+        int dw = 0, dh = 0;
+        const char *r;
+        nx_display_size(&dw, &dh);
+        r = getenv(dh > 720 ? "RECOMP_RES_DOCKED" : "RECOMP_RES_HANDHELD");
+        if (r && *r)
+            default_env("RECOMP_RES", r);
+        fprintf(stderr, "[RES] %s: RECOMP_RES=%s\n", dh > 720 ? "docked" : "handheld",
+                getenv("RECOMP_RES") ? getenv("RECOMP_RES") : "1.25 (default)");
+    }
     default_env("RECOMP_RES", "1.25");
+    /* With the Vulkan swapchain showing the frame, nothing on the host reads
+     * the guest-size copy in guest memory, and NBA Street Vol. 2 reads its own
+     * frame only on the GPU (its screen effects sample the GPU image, vkr
+     * offscreen targets): whole pick-up matches played with it off and
+     * nothing changed (2026-11-30, saves the downscale, the read-back and a
+     * 1.5 MB write each frame). RECOMP_VK_COPYBACK=1 brings it back. */
+    default_env("RECOMP_VK_COPYBACK", "0");
 #else
     default_env("RECOMP_RES", "1080");
 #endif

@@ -79,18 +79,19 @@ static void xch_add(int s, int c1, int c2)
     }
 }
 
-/* Two more host threads that share the cores with GAME and EXEC, sampled the
+/* More host threads that share the cores with GAME and EXEC, sampled the
  * same way (own time per function, top call chains): the kernel timer thread
  * (vblank ticks, software methods, timer DPCs -- guest code among them) and
  * the Vulkan present thread. [GPROF] T / TC and P / PC lines. */
-#define OT_N 2
+#define OT_N 3
 #define OCH_N 1024
 static struct {
     const char *name, *tag;
     Handle h;
     uint32_t *self, total;
     struct { int32_t s, c1, c2; uint32_t n; } ch[OCH_N];
-} s_ot[OT_N] = { { "TIMER", "T" }, { "PRESENT", "P" } };
+} s_ot[OT_N] = { { "TIMER", "T" }, { "PRESENT", "P" },
+                 { "AUDIO", "A" } };   /* the APU frame thread: where it blocks (2026-11-29 silent title screen) */
 
 static void och_add(int k, int s, int c1, int c2)
 {
@@ -122,6 +123,54 @@ static int fp_ok(uint64_t fp, uint64_t sp)
         || fp + 16 > mi.addr + mi.size)
         return 0;
     return 1;
+}
+
+/* libc / libnx wait plumbing: a chain through these says nothing about who
+ * waits ("svcWaitProcessWideKeyAtomic <- condvarWaitTimeout <-
+ * __syscall_cond_wait" was 24% of EXEC with the waiter out of sight). */
+static int is_wait_wrapper(const char *n)
+{
+    static const char *const pre[] = {
+        "svc", "condvar", "__syscall_", "pthread_", "mutex", "rmutex", "_mutex",
+        "__libnx", "eventWait", "waitObjects", "waitSingle", "waitMulti", "Sleep",
+        "sched_yield", "nanosleep", "__nanosleep", "usleep", "thrd_", "cnd_", "mtx_",
+        "qemu_cond", "qemu_mutex", "SleepConditionVariable", "EnterCriticalSection",
+    };
+    size_t i;
+    if (!n)
+        return 0;
+    for (i = 0; i < sizeof pre / sizeof pre[0]; i++)
+        if (!strncmp(n, pre[i], strlen(pre[i])))
+            return 1;
+    return 0;
+}
+
+static int sym_at(uint64_t off);
+
+/* A sampled thread stopped in a syscall: its first two callers past the
+ * wait wrappers, from the frame records (lr first: a svc stub is a leaf). */
+static void deep_callers(uint64_t pc, uint64_t lr, uint64_t fp, uint64_t sp, uint64_t base,
+                         uint64_t *r1, uint64_t *r2)
+{
+    uint64_t ra[16];
+    int n = 0, i, got = 0, s;
+    (void)pc;
+    ra[n++] = lr;
+    while (n < 16 && fp_ok(fp, sp)) {
+        ra[n++] = ((const uint64_t *)fp)[1];
+        fp = ((const uint64_t *)fp)[0];
+    }
+    *r1 = *r2 = 0;
+    for (i = 0; i < n && got < 2; i++) {
+        if (!ra[i])
+            continue;
+        s = sym_at(ra[i] - 4 - base);
+        if (s < 0 || is_wait_wrapper(s_sym[s].name))
+            continue;
+        if (got == 1 && *r1 && sym_at(*r1 - 4 - base) == s)
+            continue;                     /* the same function twice (lr = its own frame) */
+        if (got++ == 0) *r1 = ra[i]; else *r2 = ra[i];
+    }
 }
 
 static int sym_cmp(const void *a, const void *b)
@@ -513,6 +562,8 @@ static void *sampler(void *unused)
                     r1 = ((const uint64_t *)fp)[1];
                     if (fp_ok(pfp, sp)) r2 = ((const uint64_t *)pfp)[1];
                 }
+                if (s0 >= 0 && is_wait_wrapper(s_sym[s0].name))
+                    deep_callers(ctx.pc.x, ctx.lr, fp, sp, base, &r1, &r2);
             }
             svcSetThreadActivity(s_exec, ThreadActivity_Runnable);
             if (R_SUCCEEDED(rc)) {
@@ -541,6 +592,8 @@ static void *sampler(void *unused)
                             r1 = ((const uint64_t *)fp)[1];
                             if (fp_ok(pfp, sp)) r2 = ((const uint64_t *)pfp)[1];
                         }
+                        if (s0 >= 0 && is_wait_wrapper(s_sym[s0].name))
+                            deep_callers(ctx.pc.x, ctx.lr, fp, sp, base, &r1, &r2);
                     }
                     svcSetThreadActivity(s_ot[k].h, ThreadActivity_Runnable);
                     if (R_SUCCEEDED(rc)) {

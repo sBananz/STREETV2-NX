@@ -13,7 +13,7 @@ index 70568cb..f2c6a01 100644
      # xa2_* feed an AudioWorklet (apu_xaudio2.c, web/ in the game project)
      target_link_libraries(xbox_apu PRIVATE platform m)
 diff --git a/src/apu/apu_core.c b/src/apu/apu_core.c
-index 9760f17..d5ae59c 100644
+index 9760f17..32c1784 100644
 --- a/src/apu/apu_core.c
 +++ b/src/apu/apu_core.c
 @@ -25,6 +25,9 @@
@@ -75,7 +75,25 @@ index 9760f17..d5ae59c 100644
  extern APU_TLS uint32_t g_fs_base;
  
  /* Call the connected service routine while the line is up, from the frame
-@@ -397,17 +429,25 @@ static void apu_level_note(const int16_t *buf, int n, int from_vp)
+@@ -172,7 +204,16 @@ static void apu_deliver_irq(MCPXAPUState *d)
+     g_esp -= 4; *(uint32_t *)(XBOX_HOST(g_esp)) = context;
+     g_esp -= 4; *(uint32_t *)(XBOX_HOST(g_esp)) = kint;
+     g_esp -= 4; *(uint32_t *)(XBOX_HOST(g_esp)) = 0xDEADBEEFu;
+-    { int _irql = xbox_IrqlEnterInterrupt(16); fn(); xbox_IrqlLeaveInterrupt(_irql); }
++    {
++        /* g_apu_phase / g_apu_isr: defined with the frame thread below */
++        extern volatile int g_apu_phase;
++        extern volatile uint32_t g_apu_isr;
++        int _irql;
++        g_apu_isr = routine;
++        g_apu_phase = 5;               /* APU_PH_ISR */
++        _irql = xbox_IrqlEnterInterrupt(16); fn(); xbox_IrqlLeaveInterrupt(_irql);
++        g_apu_phase = 1;               /* APU_PH_LOCK */
++    }
+     xbox_worker_stack_free(slot);
+     qemu_mutex_lock(&d->lock);
+ 
+@@ -397,17 +438,25 @@ static void apu_level_note(const int16_t *buf, int n, int from_vp)
      if (on < 0)
          on = getenv("RECOMP_APU_LEVEL") != NULL;
      if (!on) {
@@ -107,7 +125,7 @@ index 9760f17..d5ae59c 100644
          }
          return;
      }
-@@ -422,9 +462,13 @@ static void apu_level_note(const int16_t *buf, int n, int from_vp)
+@@ -422,9 +471,13 @@ static void apu_level_note(const int16_t *buf, int n, int from_vp)
          last = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
          int under, drops, minq, waits, refills;
          xa2_take_stats(&under, &drops, &minq, &waits, &refills);
@@ -123,7 +141,73 @@ index 9760f17..d5ae59c 100644
          peak = vp_peak = bufs = vp_bufs = 0;
      }
  }
-@@ -688,6 +732,18 @@ static void *mcpx_apu_frame_thread(void *arg)
+@@ -605,8 +658,13 @@ static void throttle(MCPXAPUState *d)
+      * and the voice processor ran at ~85% of real time -- audible as gaps
+      * once its output reached the speakers. Catching up instead keeps the
+      * average at 48 kHz; the output queue absorbs the bursts. */
++    /* Also when the schedule is far AHEAD of the clock: the wait below would
++     * last that long. No legitimate path gets more than a few frames ahead;
++     * a clock that jumps back (qemu_qpc_scale in qemu_shim.h: the 2.56 h
++     * overflow) put it there and silenced the APU for good. */
+     if (d->next_frame_time_us == 0 ||
+-        now_us - d->next_frame_time_us > 12 * EP_FRAME_US) {
++        now_us - d->next_frame_time_us > 12 * EP_FRAME_US ||
++        d->next_frame_time_us - now_us > 100000) {
+         d->next_frame_time_us = now_us;
+     }
+ #if defined(_WIN32)
+@@ -628,6 +686,12 @@ static void throttle(MCPXAPUState *d)
+     while (!d->pause_requested) {
+         now_us = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
+         int64_t remaining_ms = (d->next_frame_time_us - now_us) / 1000;
++        if (remaining_ms > 100) {
++            /* re-checked on every wake (mcpx_apu_kick): never wait out a
++             * schedule a clock jump put far ahead (see the resync above) */
++            d->next_frame_time_us = now_us;
++            break;
++        }
+         if (remaining_ms > 0) {
+             qemu_cond_timedwait(&d->cond, &d->lock, (int)remaining_ms);
+         } else {
+@@ -639,6 +703,15 @@ static void throttle(MCPXAPUState *d)
+     d->sleep_acc_us += (int)(qemu_clock_get_us(QEMU_CLOCK_REALTIME) - now_us);
+ }
+ 
++/* Wake the frame thread wherever it waits on d->cond (the Switch output
++ * watchdog, apu_xaudio2.c, when no frame came for 1 s). No lock: a condvar
++ * may be signalled without its mutex, and the lock may be what is stuck. */
++void mcpx_apu_kick(void)
++{
++    if (g_state)
++        qemu_cond_broadcast(&g_state->cond);
++}
++
+ /* ============================================================
+  * se_frame - Process one audio frame (VP -> GP -> EP pipeline)
+  * ============================================================ */
+@@ -680,6 +753,21 @@ static void se_frame(MCPXAPUState *d)
+  * APU frame thread (background processing)
+  * ============================================================ */
+ 
++/* Where the frame thread is, for the Switch feeder's watchdog
++ * (apu_xaudio2.c): a counter that moves every pass, the step it is in, and
++ * the guest ISR it is running. 2026-11-29 (NBASV2NX): the thread went to 0%
++ * CPU on the title screen and the sound never came back, with nothing in
++ * the log to say what it was blocked on. */
++volatile uint32_t g_apu_frames;
++volatile int g_apu_phase;            /* APU_PH_* */
++volatile uint32_t g_apu_isr;
++const char *const g_apu_phase_name[] = {
++    "start", "taking the APU lock", "throttle", "se_frame (voices)", "monitor frame",
++    "guest APU ISR", "lock hand-over", "idle (paused)", "DSP doorbell"
++};
++enum { APU_PH_START, APU_PH_LOCK, APU_PH_THROTTLE, APU_PH_SE, APU_PH_MON,
++       APU_PH_ISR, APU_PH_HANDOVER, APU_PH_IDLE, APU_PH_DSP };
++
+ static void *mcpx_apu_frame_thread(void *arg)
+ {
+     MCPXAPUState *d = MCPX_APU_DEVICE(arg);
+@@ -688,14 +776,37 @@ static void *mcpx_apu_frame_thread(void *arg)
       * the output queue's cushion is used up, and the game's own threads
       * keep every core busy. */
      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -140,10 +224,13 @@ index 9760f17..d5ae59c 100644
 +        xbox_nx_thread_name("AUDIO");
 +    }
  #endif
++    g_apu_phase = APU_PH_LOCK;
      qemu_mutex_lock(&d->lock);
  
-@@ -695,7 +751,15 @@ static void *mcpx_apu_frame_thread(void *arg)
+     while (!qatomic_read(&d->exiting)) {
++        g_apu_frames++;
          if (d->pause_requested && !g_test_tone.active && !g_mixer_active_count) {
++            g_apu_phase = APU_PH_IDLE;
              d->is_idle = true;
              qemu_cond_signal(&d->idle_cond);
 -            qemu_cond_wait(&d->cond, &d->lock);
@@ -159,7 +246,43 @@ index 9760f17..d5ae59c 100644
              d->is_idle = false;
              continue;
          }
-@@ -758,8 +822,22 @@ static void *mcpx_apu_frame_thread(void *arg)
+@@ -703,6 +814,7 @@ static void *mcpx_apu_frame_thread(void *arg)
+         /* Always run the audio output loop — the software mixer and test tone
+          * need continuous frame delivery regardless of APU register state.
+          * The VP/DSP pipeline (se_frame) only runs when registers allow it. */
++        g_apu_phase = APU_PH_THROTTLE;
+         throttle(d);
+ 
+         /* The doorbell ack stands in for the GP DSP, which on hardware runs
+@@ -710,6 +822,7 @@ static void *mcpx_apu_frame_thread(void *arg)
+          * whenever FECTL was trapped or halted, and DirectSound then waits
+          * forever to post its next command: Burnout 3 stalls in
+          * sub_002F805E polling the same doorbell it was acked on at init. */
++        g_apu_phase = APU_PH_DSP;
+         mcpx_apu_dsp_ack_poll(d);
+ 
+         int xcntmode = GET_MASK(qatomic_read(&d->regs[NV_PAPU_SECTL]),
+@@ -721,9 +834,11 @@ static void *mcpx_apu_frame_thread(void *arg)
+ 
+         if (apu_active && !g_test_tone.active) {
+             /* Full pipeline: VP voices → DSP → monitor → waveOut */
++            g_apu_phase = APU_PH_SE;
+             se_frame(d);
+         } else {
+             /* Lightweight: just monitor frame (test tone + software mixer) */
++            g_apu_phase = APU_PH_MON;
+             mcpx_apu_monitor_frame(d);
+             d->ep_frame_div++;
+         }
+@@ -749,6 +864,7 @@ static void *mcpx_apu_frame_thread(void *arg)
+          * select, blocked in voice_lock at raised IRQL, which in turn held
+          * off every USB interrupt. */
+         qemu_mutex_unlock(&d->lock);
++        g_apu_phase = APU_PH_HANDOVER;
+         SwitchToThread();
+         {
+             /* Hand over, not just offer: a guest thread waiting in
+@@ -758,9 +874,24 @@ static void *mcpx_apu_frame_thread(void *arg)
              extern volatile long g_apu_lock_waiters;
              int64_t until = qemu_clock_get_us(QEMU_CLOCK_REALTIME) + 2000;
              while (qatomic_read(&g_apu_lock_waiters) > 0
@@ -181,8 +304,10 @@ index 9760f17..d5ae59c 100644
 +#endif
 +            }
          }
++        g_apu_phase = APU_PH_LOCK;
          qemu_mutex_lock(&d->lock);
      }
+ 
 diff --git a/src/apu/apu_dsp.c b/src/apu/apu_dsp.c
 index 622dbb0..a3d1ead 100644
 --- a/src/apu/apu_dsp.c
@@ -276,6 +401,19 @@ index 622dbb0..a3d1ead 100644
  
              /* Convert to 16-bit and write (not accumulate) into frame buffer.
               * Each of the 8 sub-frames writes its own 32-sample slice. */
+diff --git a/src/apu/apu_shim.h b/src/apu/apu_shim.h
+index 89e4e10..ae2494f 100644
+--- a/src/apu/apu_shim.h
++++ b/src/apu/apu_shim.h
+@@ -48,7 +48,7 @@ static inline int64_t qemu_clock_get_us(int type) {
+     LARGE_INTEGER freq, count;
+     QueryPerformanceFrequency(&freq);
+     QueryPerformanceCounter(&count);
+-    return (int64_t)(count.QuadPart * 1000000LL / freq.QuadPart);
++    return qemu_qpc_scale(count.QuadPart, freq.QuadPart, 1000000LL);   /* qemu_shim.h: no overflow */
+ }
+ #endif
+ 
 diff --git a/src/apu/apu_vp.c b/src/apu/apu_vp.c
 index d03ef75..1c2a1f8 100644
 --- a/src/apu/apu_vp.c
@@ -811,10 +949,10 @@ index d03ef75..1c2a1f8 100644
      /* VP monitor output */
      if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
 diff --git a/src/apu/apu_xaudio2.c b/src/apu/apu_xaudio2.c
-index e7e3053..7353f5b 100644
+index e7e3053..cf8c08e 100644
 --- a/src/apu/apu_xaudio2.c
 +++ b/src/apu/apu_xaudio2.c
-@@ -421,6 +421,303 @@ int xa2_get_buffer_size(void)
+@@ -421,6 +421,365 @@ int xa2_get_buffer_size(void)
      return XA2_BUF_SAMPLES;
  }
  
@@ -923,6 +1061,67 @@ index e7e3053..7353f5b 100644
 +                requeued, g_nx_nbufs);
 +}
 +
++/* The APU frame thread's watchdog, run from this thread (which keeps going,
++ * playing silence, when the APU stops feeding it). No frame for 1 s: say
++ * once which step the frame thread is in (apu_core.c g_apu_phase), the
++ * guest ISR it is running, the guest threads waiting for the APU lock, and
++ * every guest thread (xbox_GuestThreadReport). NBASV2NX 2026-11-29: the
++ * sound stopped for good on the title screen with the frame thread at 0%
++ * CPU and the music stream's thread gone quiet at the same moment. */
++static void nx_apu_watch(void)
++{
++    extern volatile uint32_t g_apu_frames;
++    extern volatile int g_apu_phase;
++    extern volatile uint32_t g_apu_isr;
++    extern const char *const g_apu_phase_name[];
++    extern volatile long g_apu_lock_waiters;
++    extern void xbox_GuestThreadReport(void);
++    extern void xbox_IrqlDumpHolders(void);
++    static uint32_t seen;
++    static u64 since;
++    static int stalled, said;
++    u64 now = armGetSystemTick();
++    uint32_t f = g_apu_frames;
++    if (f != seen || !f) {
++        if (stalled)
++            fprintf(stderr, "[APU] frame thread runs again after %llu ms\n",
++                    (unsigned long long)(armTicksToNs(now - since) / 1000000ull));
++        seen = f;
++        since = now;
++        stalled = 0;
++        return;
++    }
++    if (armTicksToNs(now - since) < 1000000000ull)
++        return;
++    {
++        /* Wake it every second it stays stuck: a wait in throttle() re-checks
++         * its schedule on waking (apu_core.c). 2026-11-30: stuck in throttle
++         * for the rest of a match, after the clock overflow (qemu_qpc_scale). */
++        extern void mcpx_apu_kick(void);
++        static u64 kicked;
++        if (armTicksToNs(now - kicked) >= 1000000000ull) {
++            kicked = now;
++            mcpx_apu_kick();
++        }
++    }
++    if (stalled)
++        return;
++    stalled = 1;
++    if (said++ >= 10)
++        return;
++    {
++        int ph = g_apu_phase;
++        fprintf(stderr, "[APU] frame thread stuck for 1 s (frame %u): %s%s, guest ISR %08X, "
++                "%ld guest thread(s) waiting for the APU lock\n", f,
++                ph >= 0 && ph <= 8 ? g_apu_phase_name[ph] : "?",
++                ph == 5 ? " (inside the title's interrupt handler)" : "",
++                g_apu_isr, (long)g_apu_lock_waiters);
++        xbox_GuestThreadReport();
++        xbox_IrqlDumpHolders();
++        fflush(stderr);
++    }
++}
++
 +static void nx_thread(void *arg)
 +{
 +    u64 last = armGetSystemTick();
@@ -930,6 +1129,7 @@ index e7e3053..7353f5b 100644
 +    while (!g_nx_stop) {
 +        AudioOutBuffer *rel = NULL;
 +        u32 n = 0;
++        nx_apu_watch();
 +        /* A timed-out wait still asks for released buffers: the event is
 +         * one signal for any number of releases. */
 +        if (R_FAILED(audoutWaitPlayFinish(&rel, &n, 100000000ull)) || !rel || !n) {
@@ -4182,7 +4382,7 @@ index 2102f59..9add02c 100644
  
  void nv2a_exec_set_backend(const Nv2aBackend *b);
 diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
-index 35cb429..4f3d96a 100644
+index 35cb429..1f522d4 100644
 --- a/src/kernel/nv2a_pb_exec.c
 +++ b/src/kernel/nv2a_pb_exec.c
 @@ -115,6 +115,9 @@ static uint32_t dma_resolve(uint32_t offset)
@@ -4528,7 +4728,7 @@ index 35cb429..4f3d96a 100644
          QueryPerformanceFrequency(&s_phase_freq);
      }
      s_defer = batch;
-@@ -2997,6 +3130,150 @@ static void fetch_inputs(uint32_t index, const Nv2aVshProgram *p, float *out)
+@@ -2997,6 +3130,236 @@ static void fetch_inputs(uint32_t index, const Nv2aVshProgram *p, float *out)
      }
  }
  
@@ -4661,6 +4861,92 @@ index 35cb429..4f3d96a 100644
 +    }
 +}
 +
++/* fetch_inputs_plan for a whole batch, input by input: rows j = 0..nu-1 of
++ * buf (stride floats apart) get vertex uq[j]'s inputs. The per-vertex
++ * version re-ran the kind switch, the inline-payload test and the defaults
++ * for every input of every vertex -- 12-14% of the executor in NBA Street
++ * Vol. 2 matches at stock clocks ([GPROF] EXEC, 2026-11-30). Here each input
++ * decides once and its loop over the vertices is the conversion alone, with
++ * the same expressions: the floats are the same bit for bit. Inline payloads
++ * (bounds-checked per vertex) keep the per-vertex path. */
++static void fetch_plan_rows(const uint32_t *uq, uint32_t nu, float *buf, size_t stride)
++{
++    int k;
++    uint32_t j, i;
++    for (k = 0; k < s_fp_n; k++) {
++        const FetchOp *o = &s_fp[k];
++        float *d = buf + 4 * o->slot;
++        const uint8_t *b = o->base;
++        size_t st = o->stride;
++        uint32_t n = o->n;
++        if (o->kind == FOP_IMM) {
++            for (j = 0; j < nu; j++)
++                memcpy(d + (size_t)j * stride, o->imm, 16);
++            continue;
++        }
++        if (o->kind == FOP_ZERO) {
++            for (j = 0; j < nu; j++) {
++                float *e = d + (size_t)j * stride;
++                e[0] = e[1] = e[2] = 0.0f;
++                e[3] = 1.0f;
++            }
++            continue;
++        }
++        if (o->limit != (size_t)-1) {
++            /* inline: a lone-op plan through the per-vertex code */
++            FetchOp save[NV2A_VSH_INPUTS];
++            int sn = s_fp_n;
++            memcpy(save, s_fp, sizeof(FetchOp) * (size_t)sn);
++            s_fp[0] = *o;
++            s_fp[0].slot = 0;
++            s_fp_n = 1;
++            for (j = 0; j < nu; j++)
++                fetch_inputs_plan(uq[j], d + (size_t)j * stride);
++            memcpy(s_fp, save, sizeof(FetchOp) * (size_t)sn);
++            s_fp_n = sn;
++            continue;
++        }
++#define FP_EACH(BODY)                                                    \
++        for (j = 0; j < nu; j++) {                                       \
++            float *e = d + (size_t)j * stride;                           \
++            const uint8_t *pp = b + (size_t)uq[j] * st;                  \
++            e[0] = e[1] = e[2] = 0.0f;                                   \
++            e[3] = 1.0f;                                                 \
++            BODY                                                         \
++        }
++        switch (o->kind) {
++        case FOP_COLOR:
++            FP_EACH(e[0] = (float)pp[2] / 255.0f; e[1] = (float)pp[1] / 255.0f;
++                    e[2] = (float)pp[0] / 255.0f; e[3] = (float)pp[3] / 255.0f;)
++            break;
++        case FOP_FLOAT:
++            if (n == 3)
++                FP_EACH(memcpy(e, pp, 12);)
++            else if (n == 2)
++                FP_EACH(memcpy(e, pp, 8);)
++            else
++                FP_EACH(for (i = 0; i < n; i++) e[i] = ((const float *)pp)[i];)
++            break;
++        case FOP_UB:
++            FP_EACH(for (i = 0; i < n; i++) e[i] = (float)pp[i] / 255.0f;)
++            break;
++        case FOP_S16N:
++            FP_EACH(for (i = 0; i < n; i++) e[i] = (float)((const int16_t *)pp)[i] / 32767.0f;)
++            break;
++        case FOP_S16:
++            FP_EACH(for (i = 0; i < n; i++) e[i] = (float)((const int16_t *)pp)[i];)
++            break;
++        case FOP_PACKED:
++            FP_EACH(uint32_t v; memcpy(&v, pp, 4);
++                    e[0] = (float)((int32_t)(v << 21) >> 21) / 1023.0f;
++                    e[1] = (float)((int32_t)(v << 10) >> 21) / 1023.0f;
++                    e[2] = (float)((int32_t)v >> 22) / 511.0f;)
++            break;
++        }
++#undef FP_EACH
++    }
++}
++
 +/* Plan the batch (or not): 1 = use fetch_inputs_plan. */
 +static int fetch_plan_begin(const Nv2aVshProgram *p)
 +{
@@ -4679,7 +4965,7 @@ index 35cb429..4f3d96a 100644
  /* Offer the batch to the backend with the program untransformed (draw_vsh:
   * the GPU runs it). Returns 1 if the backend drew it. RECOMP_GPU_VSH=0
   * keeps every program on the CPU. */
-@@ -3018,6 +3295,53 @@ static int try_backend_vsh(uint32_t n)
+@@ -3018,6 +3381,55 @@ static int try_backend_vsh(uint32_t n)
      }
      if (!on || nv2a_vsh_cxt_write() || !nv2a_vsh_export(&p))
          return 0;
@@ -4697,7 +4983,7 @@ index 35cb429..4f3d96a 100644
 +                    idx_on ? "indexed: each distinct vertex uploaded once" : "expanded per index");
 +        }
 +        if (idx_on && s_backend->draw_vsh_idx && n <= NV_MAX_INDICES) {
-+            static uint32_t gen, stamp[65536], row[65536];
++            static uint32_t gen, stamp[65536], row[65536], uq[NV_MAX_INDICES];
 +            size_t stride = (size_t)(p.nin ? p.nin : 1) * 4;
 +            uint32_t nu = 0;
 +            int plan = fetch_plan_begin(&p);
@@ -4721,11 +5007,13 @@ index 35cb429..4f3d96a 100644
 +                stamp[v] = gen;
 +                row[v] = vmap[i] = nu;
 +                if (plan)
-+                    fetch_inputs_plan(v, buf + (size_t)nu * stride);
++                    uq[nu] = v;                      /* fetched below, input by input */
 +                else
 +                    fetch_inputs(v, &p, buf + (size_t)nu * stride);
 +                nu++;
 +            }
++            if (plan)
++                fetch_plan_rows(uq, nu, buf, stride);
 +            backend_target(&t);
 +            return s_backend->draw_vsh_idx(&t, s_gpu.prim, buf, nu, vmap, n, &p);
 +        }
@@ -4733,7 +5021,7 @@ index 35cb429..4f3d96a 100644
      need = (size_t)n * (p.nin ? p.nin : 1) * 4;
      if (need > cap) {
          free(buf);
-@@ -3025,8 +3349,37 @@ static int try_backend_vsh(uint32_t n)
+@@ -3025,8 +3437,37 @@ static int try_backend_vsh(uint32_t n)
          buf = (float *)malloc(cap * sizeof *buf);
          if (!buf) { cap = 0; return 0; }
      }
@@ -4773,7 +5061,7 @@ index 35cb429..4f3d96a 100644
      backend_target(&t);
      return s_backend->draw_vsh(&t, s_gpu.prim, buf, n, &p);
  }
-@@ -3474,7 +3827,10 @@ static void draw_primitive_body(void)
+@@ -3474,7 +3915,10 @@ static void draw_primitive_body(void)
          }
      }
  
@@ -4785,7 +5073,7 @@ index 35cb429..4f3d96a 100644
          static int shown;
          if (shown++ < 6) {
              fprintf(stderr, "  [GPU] prim %u, %u indices, pos attr:"
-@@ -3834,6 +4190,9 @@ static void tex_stage_method(uint32_t method, uint32_t param)
+@@ -3834,6 +4278,9 @@ static void tex_stage_method(uint32_t method, uint32_t param)
      case 0x1B14:                                  /* SET_TEXTURE_FILTER */
          t->filter = param;
          break;
@@ -4795,7 +5083,7 @@ index 35cb429..4f3d96a 100644
      case 0x1B24:                                  /* SET_TEXTURE_BORDER_COLOR */
          t->border = param;
          break;
-@@ -3845,11 +4204,12 @@ static void tex_stage_method(uint32_t method, uint32_t param)
+@@ -3845,11 +4292,12 @@ static void tex_stage_method(uint32_t method, uint32_t param)
          record_tex_reg(method, param);
  }
  
@@ -4811,7 +5099,7 @@ index 35cb429..4f3d96a 100644
          s_gpu.color_mask = 0x01010101u;           /* all channels, as reset */
          {
              int i;
-@@ -4127,6 +4487,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4127,6 +4575,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
          if (s_ftrace == 2)
              fprintf(stderr, "[FTRACE] FLIP_STALL presenting %08X (color now %08X)%c",
                      s_gpu.drawn_offset, s_gpu.color_offset, 10);
@@ -4819,7 +5107,7 @@ index 35cb429..4f3d96a 100644
          /* The stall ends when the buffer being read is the one just finished.
           * There is no scanout here to wait for, so that is now. */
          s_gpu.flip_read = s_gpu.flip_write;
-@@ -4235,6 +4596,77 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4235,6 +4684,77 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      }
  
      default:
@@ -4897,7 +5185,7 @@ index 35cb429..4f3d96a 100644
          if (method >= 0x0260 && method < 0x0280) {         /* ALPHA_ICW(i) */
              s_gpu.rc.alpha_icw[(method - 0x0260) / 4] = param;
              break;
-@@ -4319,6 +4751,62 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
+@@ -4319,6 +4839,62 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      }
  }
  
@@ -4960,7 +5248,7 @@ index 35cb429..4f3d96a 100644
  /* Find where the title actually wrote its quad.
   *
   * The GPU is pointed at a buffer that stays zero, which says the data went
-@@ -4623,7 +5111,64 @@ static uint32_t tex_base_bytes(const Texture *t)
+@@ -4623,7 +5199,64 @@ static uint32_t tex_base_bytes(const Texture *t)
      return t->pitch * t->height;
  }
  
@@ -5025,7 +5313,7 @@ index 35cb429..4f3d96a 100644
  {
      const Texture *t;
      const uint64_t *w;
-@@ -4647,24 +5192,99 @@ int nv2a_exec_tex_info(int stage, Nv2aTexInfo *info)
+@@ -4647,24 +5280,108 @@ int nv2a_exec_tex_info(int stage, Nv2aTexInfo *info)
      info->format = t->color;
      info->stage_program = s_gpu.rc.stage_program;
      info->cube = t->cube;
@@ -5069,7 +5357,16 @@ index 35cb429..4f3d96a 100644
 +         * hashed in full again; a changed sample hashes it at once. Linear
 +         * textures (rewritten by the title), palettised ones and small ones
 +         * are hashed in full every frame as before. */
-+#define TEXMEMO_FULL_EVERY 8u
++#define TEXMEMO_FULL_EVERY 16u
++        /* NBASV2NX, 2026-11-30: the sample was every 16th word (128 bytes):
++         * half the cache lines of every big texture, every frame -- more than
++         * the full hash it stood in for (one frame in 8), and with that most
++         * of tex_info_impl's 9-10% of the executor in matches at stock
++         * clocks. Now every 64th word (one line in 8) and a full hash every 16
++         * frames: ~a third of the reads. A texture loaded over another is
++         * still seen at once; a change in only a few unsampled bytes shows
++         * up to 16 frames late. RECOMP_TEX_SAMPLED_HASH=0: full every frame. */
++#define TEXMEMO_SAMPLE_STEP 64u
 +        static struct { uint32_t offset, color, w, h, palette, flips, full_flips; uint64_t hash, sample; }
 +            memo[TEXMEMO_SETS][TEXMEMO_WAYS];
 +        uint32_t set = ((t->offset >> 7) * 2654435761u) >> 22, way, victim = 0;
@@ -5098,7 +5395,7 @@ index 35cb429..4f3d96a 100644
 +                }
 +                if (sampled && now - memo[set][way].full_flips < TEXMEMO_FULL_EVERY) {
 +                    uint64_t s = 1469598103934665603ull;
-+                    for (i = 0; i < n; i += 16)
++                    for (i = 0; i < n; i += TEXMEMO_SAMPLE_STEP)
 +                        s = (s ^ w[i]) * 1099511628211ull;
 +                    if (s == memo[set][way].sample) {
 +                        memo[set][way].flips = now;
@@ -5115,7 +5412,7 @@ index 35cb429..4f3d96a 100644
 +        }
 +        if (sampled && !sample) {
 +            uint64_t s = 1469598103934665603ull;
-+            for (i = 0; i < n; i += 16)
++            for (i = 0; i < n; i += TEXMEMO_SAMPLE_STEP)
 +                s = (s ^ w[i]) * 1099511628211ull;
 +            sample = s;
 +        }
@@ -5135,7 +5432,7 @@ index 35cb429..4f3d96a 100644
          if (t->color == 0x0B) {
              /* Palettised: the colours are in the CLUT, which changes on its
               * own (and may not be set yet the first time the texture is
-@@ -4678,11 +5298,16 @@ int nv2a_exec_tex_info(int stage, Nv2aTexInfo *info)
+@@ -4678,11 +5395,17 @@ int nv2a_exec_tex_info(int stage, Nv2aTexInfo *info)
          }
          info->hash = h ^ ((uint64_t)t->color << 56) ^ ((uint64_t)t->width << 20) ^ t->height
                     ^ ((uint64_t)t->cube << 55);
@@ -5154,10 +5451,11 @@ index 35cb429..4f3d96a 100644
 +#undef TEXMEMO_SETS
 +#undef TEXMEMO_WAYS
 +#undef TEXMEMO_FULL_EVERY
++#undef TEXMEMO_SAMPLE_STEP
      }
      return 1;
  }
-@@ -4691,11 +5316,225 @@ static const Texture *s_dec_tex;
+@@ -4691,11 +5414,225 @@ static const Texture *s_dec_tex;
  static uint32_t *s_dec_out;
  
  /* Rows k, k+n, ... of the texture being decoded. */
@@ -5383,7 +5681,7 @@ index 35cb429..4f3d96a 100644
      for (y = (uint32_t)k; y < rows; y += (uint32_t)n)
          for (x = 0; x < t->width; x++) {
              uint32_t argb = 0xFFFF00FFu;
-@@ -4716,6 +5555,9 @@ int nv2a_exec_tex_decode(int stage, uint32_t *out)
+@@ -4716,6 +5653,9 @@ int nv2a_exec_tex_decode(int stage, uint32_t *out)
          return 0;
      s_dec_tex = t;
      s_dec_out = out;
@@ -5393,7 +5691,7 @@ index 35cb429..4f3d96a 100644
      if (t->width * t->height >= 4096)
          pool_run(tex_decode_job);
      else
-@@ -4723,6 +5565,38 @@ int nv2a_exec_tex_decode(int stage, uint32_t *out)
+@@ -4723,6 +5663,38 @@ int nv2a_exec_tex_decode(int stage, uint32_t *out)
      return 1;
  }
  
@@ -5967,7 +6265,7 @@ index 0000000..0947ad9
 +#endif
 +#endif /* XBOX_GUEST_REGS_H */
 diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
-index 2ae386e..da2af3c 100644
+index 2ae386e..7f0ad4d 100644
 --- a/src/kernel/xbox_memory_layout.c
 +++ b/src/kernel/xbox_memory_layout.c
 @@ -15,12 +15,14 @@
@@ -6016,7 +6314,36 @@ index 2ae386e..da2af3c 100644
      for (int i = 0; i < g_fence_mirror_count; i++) {
          uint32_t dev, get_ptr;
  
-@@ -988,11 +998,19 @@ static void opt_out_of_power_throttling(void)
+@@ -928,6 +938,28 @@ static void framebuffer_probe_tick(void)
+ /* Time the executor has spent executing pushbuffer (performance-counter
+  * ticks), for per-frame accounting (fb_present.c RECOMP_FRAME_STATS). */
+ static volatile LONGLONG g_exec_busy_ticks;
++
++/* The executor's progress, for reusing freed contiguous blocks
++ * (contig_ready): g_exec_seq_read counts the executor's looks at PUT, and is
++ * bumped BEFORE each look; g_exec_seq_done is the last look whose PUT the
++ * executor has run up to. A block freed when seq_read was S is out of the
++ * pushbuffer once seq_done >= S + 1: look S + 1 read PUT after the free, so
++ * it covers every command the title kicked before freeing. Asynchronous
++ * executor only (nv2a_async); otherwise neither moves. */
++static volatile uint32_t g_exec_seq_read, g_exec_seq_done;
++/* Frames the renderer queued for an asynchronous copy into guest memory, and
++ * the ones it has finished writing: the backend's FLIP thread writes the
++ * frame into the guest's framebuffer up to two frames after the executor ran
++ * it (NBASV2NX src/vk/vkr_backend.c). A renderer that writes guest memory
++ * synchronously leaves both at 0. */
++volatile uint32_t g_gpu_jobs_queued, g_gpu_jobs_retired;
++#if defined(_MSC_VER) && !defined(__clang__)
++#define CSEQ_INC(p)  ((uint32_t)InterlockedIncrement((volatile LONG *)(p)))
++#define CSEQ_FENCE() MemoryBarrier()
++#else
++#define CSEQ_INC(p)  __atomic_add_fetch((p), 1u, __ATOMIC_SEQ_CST)
++#define CSEQ_FENCE() __atomic_thread_fence(__ATOMIC_SEQ_CST)
++#endif
+ double xbox_Nv2aExecBusyMs(void)
+ {
+     static LARGE_INTEGER f;
+@@ -988,11 +1020,19 @@ static void opt_out_of_power_throttling(void)
   * intervals around the right mean. */
  static DWORD WINAPI tick_count_thread(LPVOID unused)
  {
@@ -6036,7 +6363,7 @@ index 2ae386e..da2af3c 100644
  #endif
      while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
          *tc = xbox_TickCountMs();
-@@ -1018,9 +1036,17 @@ static DWORD WINAPI tick_count_thread(LPVOID unused)
+@@ -1018,9 +1058,17 @@ static DWORD WINAPI tick_count_thread(LPVOID unused)
   * ring more than once between two executor passes, which the PUT/GET
   * tracking below does not follow; SSX 3 then waits forever for GET in
   * D3D's MakeSpace (guest 0x00234BE0 -> 0x00234850). Needs ring tracking that
@@ -6055,7 +6382,7 @@ index 2ae386e..da2af3c 100644
      volatile uint32_t *regs = (volatile uint32_t *)param;
      unsigned spin = 0;
      LARGE_INTEGER freq, now, last;
-@@ -1056,12 +1082,37 @@ static DWORD WINAPI nv2a_reg_ack_thread(LPVOID param)
+@@ -1056,12 +1104,37 @@ static DWORD WINAPI nv2a_reg_ack_thread(LPVOID param)
              if ((*r & NV2A_IDLE[i].idle_mask) != NV2A_IDLE[i].idle_mask)
                  *r |= NV2A_IDLE[i].idle_mask;
          }
@@ -6093,7 +6420,7 @@ index 2ae386e..da2af3c 100644
      }
      return 0;
  }
-@@ -1069,7 +1120,19 @@ static DWORD WINAPI nv2a_reg_ack_thread(LPVOID param)
+@@ -1069,7 +1142,19 @@ static DWORD WINAPI nv2a_reg_ack_thread(LPVOID param)
  static DWORD WINAPI nv2a_ack_thread(LPVOID param)
  {
      volatile uint32_t *regs = (volatile uint32_t *)param;
@@ -6113,10 +6440,16 @@ index 2ae386e..da2af3c 100644
          for (size_t i = 0; i < sizeof(NV2A_ACK) / sizeof(NV2A_ACK[0]); i++) {
              volatile uint32_t *r =
                  (volatile uint32_t *)((char *)regs + NV2A_ACK[i].offset);
-@@ -1124,6 +1187,12 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1123,7 +1208,17 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+             static DWORD  last_put_ms;
              static uint32_t last_put;
              DWORD now_ms = GetTickCount();
-             uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
+-            uint32_t put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
++            /* before PUT is read (and fenced): see g_exec_seq_read */
++            uint32_t exec_seq = CSEQ_INC(&g_exec_seq_read);
++            uint32_t put;
++            CSEQ_FENCE();
++            put = *(volatile uint32_t *)((char *)regs + NV2A_USER_DMA_PUT);
 +#if defined(__aarch64__)
 +            /* No TSO (Switch): the pushbuffer words and vertex data the title
 +             * wrote before this PUT (its STLR, recomp_types.h) are read only
@@ -6126,7 +6459,7 @@ index 2ae386e..da2af3c 100644
              if (nv2a_async()) {
                  /* Asynchronous: the GPU's own walk, GET -> PUT following
                   * jumps (nv2a_pb_run), with GET reported where it stopped. */
-@@ -1142,8 +1211,15 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1142,8 +1237,15 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                      QueryPerformanceCounter(&b1);
                      g_exec_busy_ticks += b1.QuadPart - b0.QuadPart;
                      idle_since = 0;
@@ -6142,7 +6475,17 @@ index 2ae386e..da2af3c 100644
                  /* Idle wake. D3D's blocking fence wait checks that the GPU is
                   * far behind, then patches NO_OPERATION(5) in at the fence's
                   * position and sleeps until that NOP's software method wakes
-@@ -1294,7 +1370,32 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1157,6 +1259,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+                  * not carry over. */
+                 if (get_va == put_va) {
+                     DWORD now = GetTickCount();
++                    /* everything up to this look's PUT has run */
++                    CSEQ_FENCE();
++                    g_exec_seq_done = exec_seq;
+                     if (!idle_since)
+                         idle_since = now;
+                     if (now - idle_since >= 30 && now - last_wake >= 50) {
+@@ -1294,7 +1399,32 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
           * millisecond unit, so the rate matches. */
          *(volatile uint32_t *)((uintptr_t)XBOX_HOST(XBOX_KERNEL_DATA_BASE + KDATA_TICK_COUNT)) = xbox_TickCountMs();
  
@@ -6175,7 +6518,7 @@ index 2ae386e..da2af3c 100644
      }
      return 0;
  }
-@@ -1315,6 +1416,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+@@ -1315,6 +1445,9 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
  
  static DWORD WINAPI nv2a_intr_thread(LPVOID param)
  {
@@ -6185,7 +6528,7 @@ index 2ae386e..da2af3c 100644
      volatile uint32_t *pcrtc = (volatile uint32_t *)((char *)param + 0x600100);
      volatile uint32_t *pmc   = (volatile uint32_t *)((char *)param + 0x000100);
  
-@@ -1387,8 +1491,10 @@ RECOMP_TLS uint32_t g_fs_base = XBOX_TIB_MAIN;
+@@ -1387,8 +1520,10 @@ RECOMP_TLS uint32_t g_fs_base = XBOX_TIB_MAIN;
   * at is. Zero total means the image had no TLS directory. */
  static uint32_t g_tls_template_va, g_tls_total, g_tls_thread_size = 64;
  
@@ -6196,7 +6539,7 @@ index 2ae386e..da2af3c 100644
  
  #ifdef RECOMP_ABI_CHECK
  /* Report a lifted function that returned without restoring ebx/esi/edi.
-@@ -1450,9 +1556,13 @@ void recomp_abi_violation_log(uint32_t va, uint32_t ebx0, uint32_t esi0,
+@@ -1450,9 +1585,13 @@ void recomp_abi_violation_log(uint32_t va, uint32_t ebx0, uint32_t esi0,
  #endif
  
  /* SEH frame pointer bridge (see recomp_types.h for explanation) */
@@ -6210,7 +6553,7 @@ index 2ae386e..da2af3c 100644
  
  /* Set once at startup. The generated code reads it at the ret of every
   * --force-return function, so it has to be cheap and it has to default to
-@@ -1461,13 +1571,17 @@ RECOMP_TLS int g_fp_top = 0;
+@@ -1461,13 +1600,17 @@ RECOMP_TLS int g_fp_top = 0;
  int g_force_return = 0;
  /* x87 control and status. The reset default masks every exception and
   * rounds to nearest, which is what the CRT expects before _control87. */
@@ -6228,7 +6571,7 @@ index 2ae386e..da2af3c 100644
  
  /* ---- non-local jumps ---------------------------------------------------
   *
-@@ -1525,6 +1639,17 @@ int recomp_guest_longjmp(uint32_t buf_va, uint32_t value)
+@@ -1525,6 +1668,17 @@ int recomp_guest_longjmp(uint32_t buf_va, uint32_t value)
          g_ebp     = g_seh_ebp;
  
          s_jmp_used = i + 1;   /* the inner buffers died with their frames */
@@ -6246,7 +6589,7 @@ index 2ae386e..da2af3c 100644
          longjmp(s_jmp[i].native, value ? (int)value : 1);
      }
      return 0;
-@@ -1661,9 +1786,40 @@ static void watch_report(void)
+@@ -1661,9 +1815,40 @@ static void watch_report(void)
      fflush(stderr);
  }
  
@@ -6288,7 +6631,7 @@ index 2ae386e..da2af3c 100644
      (void)ep;
      return EXCEPTION_CONTINUE_SEARCH;
  #else
-@@ -1736,6 +1892,9 @@ static int watch_arm(uint32_t va);
+@@ -1736,6 +1921,9 @@ static int watch_arm(uint32_t va);
   * for a few seconds and then does nothing for the rest of the run. */
  static DWORD WINAPI watch_resolver(LPVOID unused)
  {
@@ -6298,7 +6641,7 @@ index 2ae386e..da2af3c 100644
      unsigned tries;
  
      (void)unused;
-@@ -1860,10 +2019,20 @@ void xbox_PeekSample(const char *label)
+@@ -1860,10 +2048,20 @@ void xbox_PeekSample(const char *label)
  
  static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
  {
@@ -6319,7 +6662,7 @@ index 2ae386e..da2af3c 100644
      Sleep(s_watchdog_secs * 1000u);
  
      mem = (const uint8_t *)g_memory_offset;
-@@ -1926,14 +2095,33 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
+@@ -1926,14 +2124,33 @@ static DWORD WINAPI xbox_watchdog_thread(LPVOID unused)
  #undef WD_NV2A
      }
  
@@ -6354,7 +6697,7 @@ index 2ae386e..da2af3c 100644
      return 0;
  }
  
-@@ -1951,16 +2139,24 @@ void xbox_WatchdogStart(void)
+@@ -1951,16 +2168,24 @@ void xbox_WatchdogStart(void)
      /* Taken on the guest thread: g_esp is thread-local, so the watchdog has to
       * be handed the address of the one that matters rather than reading its
       * own, which is always zero. */
@@ -6379,7 +6722,7 @@ index 2ae386e..da2af3c 100644
  RECOMP_TLS RecompMmx g_mm0, g_mm1, g_mm2, g_mm3;
  RECOMP_TLS RecompMmx g_mm4, g_mm5, g_mm6, g_mm7;
  RECOMP_TLS RecompXmm g_xmm0, g_xmm1, g_xmm2, g_xmm3;
-@@ -1968,6 +2164,7 @@ RECOMP_TLS RecompXmm g_xmm4, g_xmm5, g_xmm6, g_xmm7;
+@@ -1968,6 +2193,7 @@ RECOMP_TLS RecompXmm g_xmm4, g_xmm5, g_xmm6, g_xmm7;
  /* Last frame established by `mov ebp, esp`. Read by frameless functions
   * that address their caller's frame through ebp. */
  RECOMP_TLS uint32_t g_ebp = 0;
@@ -6387,7 +6730,7 @@ index 2ae386e..da2af3c 100644
  
  /* EFLAGS.DF. Zero means the string instructions walk forwards, which is the
   * ABI's resting state and what almost every one of them does -- so this is
-@@ -1976,14 +2173,16 @@ RECOMP_TLS uint32_t g_ebp = 0;
+@@ -1976,14 +2202,16 @@ RECOMP_TLS uint32_t g_ebp = 0;
   * `std; repne scasb`, and memmove goes backwards when its regions overlap the
   * wrong way. Thread-local, because `std` and the `cld` that undoes it can land
   * in different lifted bodies of the same guest routine. */
@@ -6405,7 +6748,7 @@ index 2ae386e..da2af3c 100644
  extern void *xbox_WasmBlock(uint32_t guest_base);   /* guest_wasm.c */
  #endif
  
-@@ -2022,7 +2221,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2022,7 +2250,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
       * With file mapping views, we create aliased mappings at 64 MB intervals
       * that all point to the same physical memory.
       */
@@ -6414,7 +6757,7 @@ index 2ae386e..da2af3c 100644
      {
          extern void *xbox_WasmMapGuest(size_t, unsigned, uint32_t, uint32_t,
                                         uint32_t, uint32_t);
-@@ -2125,7 +2324,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2125,7 +2353,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          }
      }
  
@@ -6423,7 +6766,7 @@ index 2ae386e..da2af3c 100644
      if (!g_memory_base) {
          fprintf(stderr, "xbox_MemoryLayoutInit: failed to map base view (%zu KB)\n",
                  g_memory_size / 1024);
-@@ -2181,6 +2380,8 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2181,6 +2409,8 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          long host_page;
          GetSystemInfo(&si);
          host_page = (long)si.dwPageSize;
@@ -6432,7 +6775,7 @@ index 2ae386e..da2af3c 100644
  #else
          long host_page = sysconf(_SC_PAGESIZE);
  #endif
-@@ -2574,7 +2775,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2574,7 +2804,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
       */
      {
          uintptr_t contig_native = XBOX_CONTIG_BASE + g_memory_offset;
@@ -6441,7 +6784,7 @@ index 2ae386e..da2af3c 100644
          (void)contig_native;
          g_contig_memory = xbox_WasmBlock(XBOX_CONTIG_BASE);
  #else
-@@ -2624,7 +2825,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2624,7 +2854,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
       */
      {
          uintptr_t nv2a_native = XBOX_NV2A_BASE + g_memory_offset;
@@ -6450,7 +6793,7 @@ index 2ae386e..da2af3c 100644
          (void)nv2a_native;
          g_nv2a_memory = xbox_WasmBlock(XBOX_NV2A_BASE);
  #else
-@@ -2674,7 +2875,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2674,7 +2904,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
       */
      {
          uintptr_t mcpx_native = XBOX_MCPX_BASE + g_memory_offset;
@@ -6459,7 +6802,7 @@ index 2ae386e..da2af3c 100644
          (void)mcpx_native;
          g_mcpx_memory = xbox_WasmBlock(XBOX_MCPX_BASE);
  #else
-@@ -2740,7 +2941,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2740,7 +2970,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                   * memory keeps what the title writes. */
                  enum { APU_TRAP_BYTES = 0x00030000 };
                  DWORD old_protect;
@@ -6468,7 +6811,7 @@ index 2ae386e..da2af3c 100644
                  g_apu_mmio_trapped = 1;   /* checked accesses, recomp_types.h */
  #else
                  if (VirtualProtect((char *)g_mcpx_memory, APU_TRAP_BYTES,
-@@ -2756,7 +2957,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2756,7 +2986,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
                      |= MCPX_AC97_CODEC_READY;
                  /* Before the trap is armed: this write would otherwise be
                   * the first thing to fault. */
@@ -6477,7 +6820,7 @@ index 2ae386e..da2af3c 100644
                  ac97_arm_write_trap();   /* wasm: xbox_mmio_write does it */
  #endif
                  fprintf(stderr, "  AC97: codec reported ready at 0x%08X"
-@@ -2777,7 +2978,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2777,7 +3007,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      {
          uintptr_t flash_native = XBOX_FLASH_BASE + g_memory_offset;
  
@@ -6486,7 +6829,7 @@ index 2ae386e..da2af3c 100644
          (void)flash_native;
          g_flash_memory = xbox_WasmBlock(XBOX_FLASH_BASE);
  #else
-@@ -2858,7 +3059,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2858,7 +3088,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
       * intervals. All views alias the same physical pages, so reads and
       * writes at any mirror address correctly access the base data.
       */
@@ -6495,7 +6838,7 @@ index 2ae386e..da2af3c 100644
      {
          int mirrors_ok = 0;
          /* The tiled aperture is a specific architectural alias -- physical RAM
-@@ -2999,7 +3200,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
+@@ -2999,7 +3229,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
          }
      }
  
@@ -6504,7 +6847,7 @@ index 2ae386e..da2af3c 100644
      xbox_WatchInit();
      fprintf(stderr, "xbox_MemoryLayoutInit: complete\n");
      return TRUE;
-@@ -3160,7 +3361,7 @@ ptrdiff_t xbox_GetMemoryOffset(void)
+@@ -3160,7 +3390,7 @@ ptrdiff_t xbox_GetMemoryOffset(void)
      return g_memory_offset;
  }
  
@@ -6513,7 +6856,7 @@ index 2ae386e..da2af3c 100644
  uint32_t xbox_HostToGuest(const void *host)
  {
      return (uint32_t)((uintptr_t)host - (uintptr_t)g_memory_offset);
-@@ -3172,9 +3373,8 @@ uint32_t xbox_HostToGuest(const void *host)
+@@ -3172,9 +3402,8 @@ uint32_t xbox_HostToGuest(const void *host)
   * only works where the guest is laid out 1:1 (not on the web build). */
  void *xbox_GuestToHost(uint32_t va)
  {
@@ -6525,7 +6868,7 @@ index 2ae386e..da2af3c 100644
  #else
      return (void *)((uintptr_t)XBOX_HOST(va));
  #endif
-@@ -3423,12 +3623,56 @@ static uint32_t g_contig_next = XBOX_CONTIG_BASE + 0x1000u;
+@@ -3423,53 +3652,225 @@ static uint32_t g_contig_next = XBOX_CONTIG_BASE + 0x1000u;
   * Without the switch nothing is tracked and the arena is the bump allocator.
   * ponytail: linear scan over at most CONTIG_MAX_BLOCKS; a size-bucketed free
   * list if a title ever allocates here thousands of times a frame. */
@@ -6559,8 +6902,15 @@ index 2ae386e..da2af3c 100644
 +
  #define CONTIG_MAX_BLOCKS 16384
 -static struct { uint32_t addr, size; int free; } g_contig_blocks[CONTIG_MAX_BLOCKS];
-+/* free: 0 in use, else the tick it was freed at (| 1, so never 0). */
-+static struct { uint32_t addr, size; uint32_t free; } g_contig_blocks[CONTIG_MAX_BLOCKS];
++/* free: 0 in use, else the tick it was freed at (| 1, so never 0).
++ * exec_seq / apu / retire: the progress a free block waits for (contig_ready);
++ * ready: it got there (sticky until the block is handed out). */
++static struct {
++    uint32_t addr, size;
++    uint32_t free;
++    uint32_t exec_seq, apu, retire;
++    uint8_t ready, retire_set;
++} g_contig_blocks[CONTIG_MAX_BLOCKS];
  static int g_contig_block_count;
  static SRWLOCK g_contig_lock = SRWLOCK_INIT;
  
@@ -6575,19 +6925,82 @@ index 2ae386e..da2af3c 100644
 +/* Statistics for xbox_ContiguousStats (under g_contig_lock). */
 +static uint32_t g_contig_frees, g_contig_freed_bytes, g_contig_reuses, g_contig_reused_bytes;
 +
-+static int contig_reusable(uint32_t free_tick, uint32_t now)
++/* RECOMP_CONTIG_FAST=0: freed blocks wait the whole delay again. */
++static int contig_fast_on(void)
 +{
-+    return free_tick && now - free_tick >= CONTIG_REUSE_DELAY_MS;
++    static int on = -1;
++    if (on < 0) {
++        const char *e = getenv("RECOMP_CONTIG_FAST");
++        on = !(e && *e == '0');
++    }
++    return on;
 +}
 +
-+static void contig_insert(int at, uint32_t addr, uint32_t size, uint32_t is_free)
++/* Can free block i be handed out again? After CONTIG_REUSE_DELAY_MS always.
++ * Sooner once nothing can still be reading or writing it: the executor has
++ * run every command the title kicked before the free (g_exec_seq_done), the
++ * frame copies queued by then have landed (g_gpu_jobs_retired) and the APU
++ * has done two passes since (it reads voices from here on its own clock; the
++ * title stops a voice before freeing its buffer). 2026-11-30 (NBASV2NX): a
++ * Gamebreaker frees and re-allocates its 512 KB trail surfaces every frame;
++ * with the window full each allocation slept 101 ms, six in a row, and the
++ * match ran at 32 FPS for seconds. Needs g_contig_lock held exclusively. */
++static int contig_ready(int i, uint32_t now)
++{
++    extern volatile uint32_t g_apu_frames;     /* apu_core.c, the frame thread's passes */
++    uint32_t tick = g_contig_blocks[i].free;
++    if (!tick)
++        return 0;
++    if (g_contig_blocks[i].ready)
++        return 1;
++    if (now - tick >= CONTIG_REUSE_DELAY_MS)
++        return g_contig_blocks[i].ready = 1;
++    if (!g_contig_blocks[i].exec_seq || !contig_fast_on())
++        return 0;
++    CSEQ_FENCE();
++    if ((int32_t)(g_exec_seq_done - g_contig_blocks[i].exec_seq) < 0)
++        return 0;
++    if (!g_contig_blocks[i].retire_set) {
++        /* the copies queued by now include every one queued before the
++         * executor got past the free */
++        g_contig_blocks[i].retire = g_gpu_jobs_queued;
++        g_contig_blocks[i].retire_set = 1;
++    }
++    if ((int32_t)(g_gpu_jobs_retired - g_contig_blocks[i].retire) < 0)
++        return 0;
++    if (g_apu_frames - g_contig_blocks[i].apu < 2u)
++        return 0;
++    return g_contig_blocks[i].ready = 1;
++}
++
++/* is_free: 0 in use, else the free tick; `from`: the free block a piece is
++ * carved from (its progress is the piece's), or -1: none, and a free piece is
++ * then already reusable. */
++static void contig_insert_from(int at, uint32_t addr, uint32_t size, uint32_t is_free, int from)
  {
      if (g_contig_block_count >= CONTIG_MAX_BLOCKS || size == 0)
          return;                        /* table full: the piece is simply not tracked */
-@@ -3440,36 +3684,91 @@ static void contig_insert(int at, uint32_t addr, uint32_t size, int is_free)
++    if (from >= at)
++        from++;                        /* the memmove shifts it */
+     memmove(&g_contig_blocks[at + 1], &g_contig_blocks[at],
+             (g_contig_block_count - at) * sizeof g_contig_blocks[0]);
++    if (from >= 0 && is_free)
++        g_contig_blocks[at] = g_contig_blocks[from];
++    else {
++        memset(&g_contig_blocks[at], 0, sizeof g_contig_blocks[at]);
++        g_contig_blocks[at].ready = is_free != 0;
++    }
+     g_contig_blocks[at].addr = addr;
+     g_contig_blocks[at].size = size;
+     g_contig_blocks[at].free = is_free;
      g_contig_block_count++;
  }
  
++static void contig_insert(int at, uint32_t addr, uint32_t size, uint32_t is_free)
++{
++    contig_insert_from(at, addr, size, is_free, -1);
++}
++
 +/* The free block that fits `size` at `alignment` most tightly (best fit, so a
 + * small request does not split the one large hole a later surface needs);
 + * any_age: also blocks still inside their reuse delay. -1 if none. */
@@ -6599,7 +7012,7 @@ index 2ae386e..da2af3c 100644
 +        uint32_t a, end, tick = g_contig_blocks[i].free;
 +        if (!tick || g_contig_blocks[i].size < size)
 +            continue;
-+        if (!any_age && !contig_reusable(tick, now))
++        if (!any_age && !contig_ready(i, now))
 +            continue;
 +        a = (g_contig_blocks[i].addr + alignment - 1) & ~(alignment - 1);
 +        end = g_contig_blocks[i].addr + g_contig_blocks[i].size;
@@ -6621,10 +7034,10 @@ index 2ae386e..da2af3c 100644
 +    int i = 0;
 +    while (i + 1 < g_contig_block_count) {
 +        uint32_t a = g_contig_blocks[i].free, b = g_contig_blocks[i + 1].free;
-+        if (contig_reusable(a, now) && contig_reusable(b, now)
++        if (contig_ready(i, now) && contig_ready(i + 1, now)
 +                && g_contig_blocks[i].addr + g_contig_blocks[i].size == g_contig_blocks[i + 1].addr) {
 +            g_contig_blocks[i].size += g_contig_blocks[i + 1].size;
-+            g_contig_blocks[i].free = (now - a < now - b) ? a : b;
++            g_contig_blocks[i].free = (now - a < now - b) ? a : b;   /* both ready: stays ready */
 +            memmove(&g_contig_blocks[i + 1], &g_contig_blocks[i + 2],
 +                    (g_contig_block_count - i - 2) * sizeof g_contig_blocks[0]);
 +            g_contig_block_count--;
@@ -6674,13 +7087,20 @@ index 2ae386e..da2af3c 100644
 -                continue;
              front = a - g_contig_blocks[i].addr;
              back = end - (a + size);
++            /* the leftovers keep the block's progress (it is ready) */
++            if (back)  contig_insert_from(i + 1, a + size, back, tick, i);
++            if (front) {
++                int had = g_contig_block_count;
++                contig_insert_from(i, a - front, front, tick, i);
++                if (g_contig_block_count > had)
++                    i++;                    /* the block moved up one */
++            }
              g_contig_blocks[i].addr = a;
              g_contig_blocks[i].size = size;
              g_contig_blocks[i].free = 0;
 -            if (back)  contig_insert(i + 1, a + size, back, 1);
 -            if (front) contig_insert(i, a - front, front, 1);
-+            if (back)  contig_insert(i + 1, a + size, back, tick);
-+            if (front) contig_insert(i, a - front, front, tick);
++            g_contig_blocks[i].ready = 0;
 +            g_contig_reuses++;
 +            g_contig_reused_bytes += size;
              result = a;
@@ -6688,7 +7108,7 @@ index 2ae386e..da2af3c 100644
          }
      }
  
-@@ -3480,18 +3779,49 @@ uint32_t xbox_ContiguousAlloc(uint32_t size, uint32_t alignment)
+@@ -3480,24 +3881,68 @@ uint32_t xbox_ContiguousAlloc(uint32_t size, uint32_t alignment)
          if ((uint64_t)result + size >
                  (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE
                      - XBOX_GPU_INSTANCE_DEFAULT) {
@@ -6699,24 +7119,25 @@ index 2ae386e..da2af3c 100644
 +             * change used to move the high-water mark up by a whole mode and
 +             * the window ran out (NBA Street Vol. 2 after Demo, Pick-Up and
 +             * Training: then a 4 KB USB allocation failed and the pad driver
-+             * called through the NULL block, 0xEEEEBB92). Wait the delay out
-+             * -- at most 100 ms, only when the window is full -- and take it. */
-+            if (reclaim && waits < 3) {
++             * called through the NULL block, 0xEEEEBB92). Wait for it -- only when
++             * the window is full -- and take it: polled every 2 ms, since
++             * contig_ready usually lets it go within a frame, long before the
++             * 100 ms delay is out. */
++            if (reclaim && waits < 3 * (int)(CONTIG_REUSE_DELAY_MS / 2u)) {
 +                int j = contig_best_fit(size, alignment, 0, 1);
 +                if (j >= 0) {
 +                    uint32_t age = GetTickCount() - g_contig_blocks[j].free;
-+                    uint32_t left = age < CONTIG_REUSE_DELAY_MS ? CONTIG_REUSE_DELAY_MS - age + 1u : 1u;
 +                    uint32_t have = g_contig_blocks[j].size;
 +                    ReleaseSRWLockExclusive(&g_contig_lock);
 +                    if (!waits) {
 +                        static int said;
 +                        if (said++ < 8) {
-+                            fprintf(stderr, "  [CONTIG] window full: waiting %u ms for a freed %u KB block "
-+                                    "(%u KB requested)\n", left, have >> 10, size >> 10);
++                            fprintf(stderr, "  [CONTIG] window full: waiting for a freed %u KB block "
++                                    "(%u KB requested, freed %u ms ago)\n", have >> 10, size >> 10, age);
 +                            fflush(stderr);
 +                        }
 +                    }
-+                    Sleep(left);
++                    Sleep(2);
 +                    waits++;
 +                    goto retry;
 +                }
@@ -6742,7 +7163,25 @@ index 2ae386e..da2af3c 100644
              contig_insert(g_contig_block_count, result, size, 0);
          }
          g_contig_next = result + size;
-@@ -3509,15 +3839,28 @@ int xbox_ContiguousFree(uint32_t addr)
+     }
+     if (reclaim)
+         ReleaseSRWLockExclusive(&g_contig_lock);
++    if (waits) {
++        /* how long the window-full waits take (each ~1 frame now, not 101 ms) */
++        static uint32_t nw, sum, mx;
++        uint32_t ms = (uint32_t)waits * 2u;
++        sum += ms; nw++;
++        if (ms > mx) mx = ms;
++        if (nw == 1 || nw % 64 == 0) {
++            fprintf(stderr, "  [CONTIG] %u window-full waits, avg %u ms, max %u ms\n",
++                    nw, sum / nw, mx);
++            fflush(stderr);
++        }
++    }
+ 
+     memset((void *)((uintptr_t)XBOX_HOST(result)), 0, size);
+     return result;
+@@ -3509,15 +3954,38 @@ int xbox_ContiguousFree(uint32_t addr)
  {
      int i, found = 0;
  
@@ -6758,6 +7197,16 @@ index 2ae386e..da2af3c 100644
              continue;
 -        g_contig_blocks[i].free = 1;
 +        g_contig_blocks[i].free = tick;
++        {
++            extern volatile uint32_t g_apu_frames;
++            /* the executor's next look at PUT comes after this (contig_ready);
++             * 0 = the executor never looked (synchronous): the delay only */
++            CSEQ_FENCE();
++            g_contig_blocks[i].exec_seq = g_exec_seq_read ? g_exec_seq_read + 1u : 0u;
++            g_contig_blocks[i].apu = g_apu_frames;
++            g_contig_blocks[i].retire_set = 0;
++            g_contig_blocks[i].ready = 0;
++        }
 +        g_contig_frees++;
 +        g_contig_freed_bytes += g_contig_blocks[i].size;
          found = 1;
@@ -6769,21 +7218,27 @@ index 2ae386e..da2af3c 100644
 +         * (9 FPS, twenty-seventh boot). Old neighbours are joined once both
 +         * are reusable (contig_coalesce, at allocation). */
          if (i + 1 < g_contig_block_count && g_contig_blocks[i + 1].free
-+                && !contig_reusable(g_contig_blocks[i + 1].free, tick)
++                && !contig_ready(i + 1, tick)
                  && g_contig_blocks[i].addr + g_contig_blocks[i].size == g_contig_blocks[i + 1].addr) {
              g_contig_blocks[i].size += g_contig_blocks[i + 1].size;
              memmove(&g_contig_blocks[i + 1], &g_contig_blocks[i + 2],
-@@ -3525,7 +3868,9 @@ int xbox_ContiguousFree(uint32_t addr)
+@@ -3525,7 +3993,15 @@ int xbox_ContiguousFree(uint32_t addr)
              g_contig_block_count--;
          }
          if (i > 0 && g_contig_blocks[i - 1].free
-+                && !contig_reusable(g_contig_blocks[i - 1].free, tick)
++                && !contig_ready(i - 1, tick)
                  && g_contig_blocks[i - 1].addr + g_contig_blocks[i - 1].size == g_contig_blocks[i].addr) {
++            /* the merged block waits for this (later) free's progress */
++            uint32_t sz = g_contig_blocks[i - 1].size;
++            uint32_t at = g_contig_blocks[i - 1].addr;
++            g_contig_blocks[i - 1] = g_contig_blocks[i];
++            g_contig_blocks[i - 1].addr = at;
++            g_contig_blocks[i - 1].size = sz;
 +            g_contig_blocks[i - 1].free = tick;
              g_contig_blocks[i - 1].size += g_contig_blocks[i].size;
              memmove(&g_contig_blocks[i], &g_contig_blocks[i + 1],
                      (g_contig_block_count - i - 1) * sizeof g_contig_blocks[0]);
-@@ -3543,7 +3888,7 @@ uint32_t xbox_ContiguousBlockSize(uint32_t addr)
+@@ -3543,7 +4019,7 @@ uint32_t xbox_ContiguousBlockSize(uint32_t addr)
      uint32_t r = 0;
      int i;
  
@@ -6792,7 +7247,7 @@ index 2ae386e..da2af3c 100644
          return 0;
      AcquireSRWLockShared(&g_contig_lock);
      for (i = 0; i < g_contig_block_count; i++)
-@@ -3565,6 +3910,40 @@ uint32_t xbox_ContiguousAllocatedBytes(void)
+@@ -3565,6 +4041,40 @@ uint32_t xbox_ContiguousAllocatedBytes(void)
      return g_contig_next - XBOX_CONTIG_BASE;
  }
  
@@ -6852,6 +7307,35 @@ index f826168..af1a517 100644
 +
  int xbox_Nv2aMirrorFence(uint32_t device_ptr_va,
                           uint32_t put_off, uint32_t get_ptr_off);
+ 
+diff --git a/src/nv2a/qemu_shim.h b/src/nv2a/qemu_shim.h
+index 0f73753..057663a 100644
+--- a/src/nv2a/qemu_shim.h
++++ b/src/nv2a/qemu_shim.h
+@@ -370,12 +370,23 @@ static inline void bql_unlock(void) {}
+ #define qemu_mutex_unlock_iothread() bql_unlock()
+ 
+ /* Timer */
++/* count ticks of freq per second in `unit`s, without overflow: count * unit
++ * overflowed 64 bits once the counter passed 9.2e18 / unit. On the Switch the
++ * counter is nanoseconds since the console powered on, so
++ * qemu_clock_get_ns wrapped after 9.2 s (APU XGSCNT and the NV2A PTIMER
++ * jumped every ~18 s) and qemu_clock_get_us (apu_shim.h) after 2.56 hours of
++ * uptime -- at that moment the APU frame thread's throttle waited for a
++ * deadline ~290,000 years ahead and the sound never came back (NBASV2NX:
++ * once on the title screen, once at tip-off, 2026-11-29/30). */
++static inline int64_t qemu_qpc_scale(int64_t count, int64_t freq, int64_t unit) {
++    return (count / freq) * unit + (count % freq) * unit / freq;
++}
+ static inline int64_t qemu_clock_get_ns(int type) {
+     (void)type;
+     LARGE_INTEGER freq, count;
+     QueryPerformanceFrequency(&freq);
+     QueryPerformanceCounter(&count);
+-    return (int64_t)(count.QuadPart * 1000000000LL / freq.QuadPart);
++    return qemu_qpc_scale(count.QuadPart, freq.QuadPart, 1000000000LL);
+ }
+ #define QEMU_CLOCK_VIRTUAL 0
  
 diff --git a/src/platform/win32_compat.c b/src/platform/win32_compat.c
 index 77c6520..c20e170 100644
@@ -9556,7 +10040,7 @@ index a26e1cb..a3a36a6 100644
 +    det._pass_imm_ref_targets([sec])
 +    assert target in det._candidates
 diff --git a/tools/recomp/lifter.py b/tools/recomp/lifter.py
-index e7ab880..060a62b 100644
+index e7ab880..3dd402a 100644
 --- a/tools/recomp/lifter.py
 +++ b/tools/recomp/lifter.py
 @@ -92,6 +92,9 @@ _FUNC_RESERVED_IDENT = frozenset({
@@ -9647,6 +10131,24 @@ index e7ab880..060a62b 100644
          src = _fmt_operand_read(ops[0])
          if m == "mul":
              return [
+@@ -3672,7 +3736,16 @@ class Lifter:
+             # fprem truncates toward zero, fprem1 rounds to nearest (IEEE), which
+             # is the difference between fmod and remainder.
+             fn = "fmod" if m == "fprem" else "remainder"
+-            return [f"fp_top() = {fn}(fp_top(), fp_st1()); /* {m} */"]
++            # The one call is the full reduction, so C2 must read 0 afterwards:
++            # MSVC's fmod loops `fprem; fnstsw ax; sahf; jp again`, and sahf/jp
++            # read g_fp_cmp / fnstsw reads g_fp_cc. Left alone they kept the
++            # last compare's result; an unordered one (2, a NaN compare
++            # earlier on that thread) set "parity" for good and the loop never
++            # ended (NBA Street Vol. 2 froze loading Training, fmod's inner loop
++            # sub_001D0F4C). 1 / 0 = C3 C2 C0 all clear (quotient bits are not
++            # modelled; no caller reads them).
++            return [f"fp_top() = {fn}(fp_top(), fp_st1());"
++                    f" g_fp_cmp = 1; g_fp_cc = 0; /* {m}: complete, C2 = 0 */"]
+         if m == "fscale":
+             return [f"fp_top() = ldexp(fp_top(), (int)fp_st1()); /* fscale */"]
+         if m == "frndint":
 diff --git a/tools/recomp/translator.py b/tools/recomp/translator.py
 index 0e9c350..b6c2fc9 100644
 --- a/tools/recomp/translator.py

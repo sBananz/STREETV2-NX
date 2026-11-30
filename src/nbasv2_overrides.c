@@ -294,11 +294,116 @@ static int xin_on(void)
 static int xin_lines;
 #define XIN_LOG(...) do { if (xin_lines < 4000) { xin_lines++; fprintf(stderr, __VA_ARGS__); } } while (0)
 
+/*
+ * Pad state straight from the Switch pad (NBASV2NX_XINPUT_HLE, default 1).
+ * XInputGetState returns the last report the guest's USB driver received on
+ * the pad's interrupt pipe. The controls-dropping bug is that pipe dying
+ * mid-match: the 2026-11-29 stock-clock log has "[OHCI0] pad 0 report not
+ * requested" with no interrupt pending, IRQL down and the done list
+ * acknowledged -- the driver never re-armed the transfer -- and from then on
+ * XInputGetState kept succeeding with the frozen report. So when the
+ * original succeeds, its XINPUT_GAMEPAD (18 bytes at state+4) is replaced by
+ * a report built now from the host pad (usb_gamepad_report: the same
+ * mapping the USB path sends, report bytes 2..19 = XINPUT_GAMEPAD), with a
+ * packet number of our own that moves when the state changes. Device
+ * presence, opening and rumble still go through the guest's USB stack.
+ * XAPI port N = host pad N: the toolkit plugs pads on root ports 3, 4, 1, 2,
+ * which XAPI numbers controller ports 0..3 (ohci.c). 0 = the USB report.
+ */
+extern int usb_gamepad_report(int pad, uint8_t *out, int max);
+
+static struct {
+    uint32_t h, port, pkt;              /* handle, XAPI port, our packet number */
+    uint32_t guest_pkt, guest_pkt_ms;   /* the original's packet number, when it last moved */
+    uint32_t host_ms;                   /* when the Switch pad's state last changed */
+    uint8_t last[18];
+    int stale_said;                     /* 1 stalled said, 2 recovered said */
+} s_xin_hle[8];
+
+static int xin_hle_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NBASV2NX_XINPUT_HLE");
+        on = !(e && e[0] == '0');
+    }
+    return on;
+}
+
+static void xin_hle_open(uint32_t h, uint32_t port)
+{
+    int i, free_i = -1;
+    if (!h)
+        return;
+    for (i = 0; i < 8; i++) {
+        if (s_xin_hle[i].h == h) { free_i = i; break; }
+        if (!s_xin_hle[i].h && free_i < 0) free_i = i;
+    }
+    if (free_i < 0)
+        return;
+    memset(&s_xin_hle[free_i], 0, sizeof s_xin_hle[free_i]);
+    s_xin_hle[free_i].h = h;
+    s_xin_hle[free_i].port = port & 3u;
+}
+
+static void xin_hle_close(uint32_t h)
+{
+    int i;
+    for (i = 0; i < 8; i++)
+        if (s_xin_hle[i].h == h)
+            s_xin_hle[i].h = 0;
+}
+
+/* After a successful original XInputGetState(h, st). */
+static void xin_hle_state(uint32_t h, uint32_t st)
+{
+    uint8_t rep[20];
+    uint32_t now, gp;
+    int i, k;
+    if (!st || !xin_hle_on())
+        return;
+    for (i = 0; i < 8 && s_xin_hle[i].h != h; i++)
+        ;
+    if (i == 8 || usb_gamepad_report((int)s_xin_hle[i].port, rep, (int)sizeof rep) < 20)
+        return;
+    /* the guest's own packet number: still moving = its USB pipe is alive.
+     * Said once per handle when it has stood still for 2 s (at warn). */
+    now = GetTickCount();
+    gp = MEM32(st);
+    if (gp != s_xin_hle[i].guest_pkt || !s_xin_hle[i].guest_pkt_ms) {
+        if (s_xin_hle[i].stale_said == 1) {
+            log_msg(LOG_WARN, "XINPUT", "port %u: the game's USB pad reports move again",
+                    s_xin_hle[i].port);
+            s_xin_hle[i].stale_said = 2;
+        }
+        s_xin_hle[i].guest_pkt = gp;
+        s_xin_hle[i].guest_pkt_ms = now;
+    } else if (!s_xin_hle[i].stale_said && s_xin_hle[i].host_ms
+               && (int32_t)(s_xin_hle[i].host_ms - s_xin_hle[i].guest_pkt_ms) > 0
+               && now - s_xin_hle[i].host_ms > 500u) {
+        /* the Switch pad changed over 500 ms ago and the guest's packet
+         * number has not moved since (a live pipe delivers within ~10 ms) */
+        s_xin_hle[i].stale_said = 1;
+        log_msg(LOG_WARN, "XINPUT", "port %u: the game's USB pad reports stopped %u ms ago "
+                "(packet %u); serving the Switch pad directly", s_xin_hle[i].port,
+                now - s_xin_hle[i].guest_pkt_ms, gp);
+    }
+    if (memcmp(s_xin_hle[i].last, rep + 2, 18) || !s_xin_hle[i].pkt) {
+        memcpy(s_xin_hle[i].last, rep + 2, 18);
+        s_xin_hle[i].pkt++;
+        s_xin_hle[i].host_ms = now ? now : 1;
+    }
+    ST32(st, s_xin_hle[i].pkt);
+    for (k = 0; k < 18; k++)
+        ST8(st + 4 + k, rep[2 + k]);
+}
+
 void sub_0022594C(void)                 /* XInputOpen */
 {
     uint32_t ra = MEM32(g_esp), type = MEM32(g_esp + 4), port = MEM32(g_esp + 8),
              slot = MEM32(g_esp + 12), poll = MEM32(g_esp + 16);
     sub_0022594C_gen();
+    xin_hle_open(g_eax, port);
     if (xin_on())
         XIN_LOG("[XINPUT] XInputOpen(type %08X, port %u, slot %u, polling %08X) -> handle %08X (from %08X, %lu ms)\n",
                 type, port, slot, poll, g_eax, ra, (unsigned long)GetTickCount());
@@ -308,6 +413,7 @@ void sub_002259A2(void)                 /* XInputClose */
 {
     uint32_t ra = MEM32(g_esp), h = MEM32(g_esp + 4);
     sub_002259A2_gen();
+    xin_hle_close(h);
     if (xin_on())
         XIN_LOG("[XINPUT] XInputClose(%08X) (from %08X, %lu ms)\n", h, ra,
                 (unsigned long)GetTickCount());
@@ -372,6 +478,8 @@ void sub_00225B8C(void)                 /* XInputGetState */
     unsigned long now;
     int i;
     sub_00225B8C_gen();
+    if (g_eax == 0)
+        xin_hle_state(h, st);
     {
         /* Always on, at warn: the controls stopping mid-match (twenty-second
          * boot) shows here as the game getting errors back from its pad
@@ -738,10 +846,28 @@ static void icon_trace(const char *fn, uint32_t a1, uint32_t a2, uint32_t a3, in
             calls, fn, ret, a1, a2, (int)a3, g_ecx, code[0], code[1], code[2], code[3], code[4], code[5]);
 }
 
+/*
+ * In-game prompts that hard-code Xbox B (shoot) as their icon: sub_000C8D70
+ * (one caller, sub_0012B0C0: icon, then text 0x592F -- the Training /
+ * in-game "press 2 turbos + B" Gamebreaker prompt) and sub_000C9090 (icon,
+ * then text built at run time; callers sub_000C94D0, 0x0012ADF1, 0x00132281,
+ * all in-game). Both ask for set 0 shape 5 sprite 1. In play the pad is by
+ * position, so shoot is Switch A, but the sheet reads B there (the menus'
+ * A / B, button_icons.c): for calls returning into those two functions only,
+ * sprites 0 and 1 are exchanged and the prompt reads A. Trace 2026-11-30
+ * ([ICONSPR] #598, #3001-#3003, NBASV2NX_ICON_TRACE=1); the menu bar
+ * (0x000CEC8F / 0x000CECFF) and sub_000C8860's other callers are not
+ * touched. Same switch as the Controls screen's swap below.
+ */
+extern int nbasv2_icons_controls_ab_swap;
+
 void sub_000C7590(void)
 {
+    uint32_t ret = MEM32(g_esp), sprite = MEM32(g_esp + 16);
     if (icon_trace_on())
-        icon_trace("C7590", MEM32(g_esp + 8), MEM32(g_esp + 12), MEM32(g_esp + 16), 4);
+        icon_trace("C7590", MEM32(g_esp + 8), MEM32(g_esp + 12), sprite, 4);
+    if (nbasv2_icons_controls_ab_swap && (ret == 0x000C8DACu || ret == 0x000C90CCu) && sprite <= 1)
+        ST32(g_esp + 16, sprite ^ 1u);
     sub_000C7590_gen();
 }
 
@@ -774,10 +900,23 @@ void sub_000C73E0(void)
 extern void sub_000C8860_gen(void);
 extern int nbasv2_icons_controls_ab_swap;
 
+/* Street School's command prompts ("press 2 turbos +" and the button, "tap",
+ * "press any turbo +", ...): sub_0012C460 and sub_0012DDC0 turn the lesson's
+ * action into a sprite with sub_001289C0 (by the player's Config A / B / C)
+ * and pass it here from these three calls -- its only callers. In play the
+ * pad is by position, so Xbox B (shoot) is Switch A and Xbox A (pass) is
+ * Switch B: A and B are exchanged as on the Controls screen, and the
+ * Gamebreaker lesson reads "press 2 turbos + A" (2026-11-30: it read B). */
+static int street_school_prompt(uint32_t ret)
+{
+    return ret == 0x0012C618u || ret == 0x0012DFBCu || ret == 0x0012E168u;
+}
+
 void sub_000C8860(void)
 {
     uint32_t ret = MEM32(g_esp), n = MEM32(g_esp + 4);
-    if (nbasv2_icons_controls_ab_swap && ret >= 0x000CA320u && ret < 0x000CBB32u && n <= 1)
+    if (nbasv2_icons_controls_ab_swap && n <= 1
+        && ((ret >= 0x000CA320u && ret < 0x000CBB32u) || street_school_prompt(ret)))
         ST32(g_esp + 4, n ^ 1u);
     sub_000C8860_gen();
 }
