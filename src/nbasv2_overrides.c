@@ -847,27 +847,25 @@ static void icon_trace(const char *fn, uint32_t a1, uint32_t a2, uint32_t a3, in
 }
 
 /*
- * In-game prompts that hard-code Xbox B (shoot) as their icon: sub_000C8D70
- * (one caller, sub_0012B0C0: icon, then text 0x592F -- the Training /
- * in-game "press 2 turbos + B" Gamebreaker prompt) and sub_000C9090 (icon,
- * then text built at run time; callers sub_000C94D0, 0x0012ADF1, 0x00132281,
- * all in-game). Both ask for set 0 shape 5 sprite 1. In play the pad is by
- * position, so shoot is Switch A, but the sheet reads B there (the menus'
- * A / B, button_icons.c): for calls returning into those two functions only,
- * sprites 0 and 1 are exchanged and the prompt reads A. Trace 2026-11-30
- * ([ICONSPR] #598, #3001-#3003, NBASV2NX_ICON_TRACE=1); the menu bar
- * (0x000CEC8F / 0x000CECFF) and sub_000C8860's other callers are not
- * touched. Same switch as the Controls screen's swap below.
+ * sub_000C7590: sets a HUD element's sprite (thiscall, ecx = element; stack
+ * set, shape, sprite, 4th arg; ret 0x10). Hooked only for the
+ * NBASV2NX_ICON_TRACE log.
+ *
+ * Not swapped here (v1.2.0 / v1.2.1 did, and broke the HUD): sub_000C8D70 and
+ * sub_000C9090 ask for set 0 shape 5 sprite 1, but that sprite is not a
+ * button. It is the blue splash behind a HUD panel, and both functions then
+ * size the panel's text from the sprite's width (fld [sprite+0x48] right
+ * after the call). sub_000C9090 is the three-line panel at tip-off --
+ * "The Opposition:" and the song playing (sub_00086B00 -> sub_001321D0 ->
+ * 0x0013227C: title, artist, album from cscripts/pathsong.cfg). With sprite
+ * 0 in its place the splash came out as a narrow spike and every word
+ * wrapped onto its own line (reported 2026-12-01). The Street School
+ * button prompts are fixed in sub_000C8860 below.
  */
-extern int nbasv2_icons_controls_ab_swap;
-
 void sub_000C7590(void)
 {
-    uint32_t ret = MEM32(g_esp), sprite = MEM32(g_esp + 16);
     if (icon_trace_on())
-        icon_trace("C7590", MEM32(g_esp + 8), MEM32(g_esp + 12), sprite, 4);
-    if (nbasv2_icons_controls_ab_swap && (ret == 0x000C8DACu || ret == 0x000C90CCu) && sprite <= 1)
-        ST32(g_esp + 16, sprite ^ 1u);
+        icon_trace("C7590", MEM32(g_esp + 8), MEM32(g_esp + 12), MEM32(g_esp + 16), 4);
     sub_000C7590_gen();
 }
 
