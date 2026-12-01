@@ -60,13 +60,13 @@ function Test-Toolkit {
         (Test-Path $x) -and [bool](Select-String -LiteralPath $x -Pattern "SET_TEXTURE_CONTROL0" -SimpleMatch -Quiet) -and
         (Test-ToolkitCurrent)
 }
-# This release's toolkit changes (v1.2.4: a misaligned access to the
-# graphics / device registers no longer crashes the runtime). A
+# This release's toolkit changes (v1.2.5: the USB controller's frame-number
+# overflow and safe transfer-descriptor handling -- no more control dropouts). A
 # toolkit from an earlier release fails this, so Build asks for Install /
 # check, which updates it (scripts/setup.sh, patches/previous/).
 function Test-ToolkitCurrent {
-    $c = Join-Path $Toolkit "templates\runtime\recomp_types.h"
-    (Test-Path $c) -and [bool](Select-String -LiteralPath $c -Pattern "XBOX_DEV_LOAD" -SimpleMatch -Quiet)
+    $c = Join-Path $Toolkit "src\usb\ohci.c"
+    (Test-Path $c) -and [bool](Select-String -LiteralPath $c -Pattern "ed_head_restore" -SimpleMatch -Quiet)
 }
 function Test-Nro { Test-Path $Nro }
 

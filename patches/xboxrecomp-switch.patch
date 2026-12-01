@@ -8041,7 +8041,7 @@ index 4c1a32c..f86ffd4 100644
  }
  #endif
 diff --git a/src/usb/ohci.c b/src/usb/ohci.c
-index 63bec1f..544447d 100644
+index 63bec1f..e78120f 100644
 --- a/src/usb/ohci.c
 +++ b/src/usb/ohci.c
 @@ -42,8 +42,10 @@ extern uint32_t xbox_GetConnectedInterrupt(uint32_t vector);
@@ -8083,6 +8083,17 @@ index 63bec1f..544447d 100644
  static uint32_t *reg_of(OhciController *hc, uint32_t off)
  {
      return (off < OHCI_REG_MAX) ? &hc->reg[off / 4] : NULL;
+@@ -250,8 +273,8 @@ static void ohci_write(void *dev, uint32_t off, uint64_t val, int size)
+         if (*r & CS_HCR) {
+             *r &= ~CS_HCR;
+             hc->reg[HcControl / 4] &= ~0xC0u;    /* back to UsbReset state  */
+-            hc->reg[HcInterruptStatus / 4] = 0;
+-            hc->reg[HcInterruptEnable / 4] = 0;
++            __atomic_store_n(&hc->reg[HcInterruptStatus / 4], 0u, __ATOMIC_SEQ_CST);
++            __atomic_store_n(&hc->reg[HcInterruptEnable / 4], 0u, __ATOMIC_SEQ_CST);
+         }
+         return;
+ 
 @@ -271,16 +294,16 @@ static void ohci_write(void *dev, uint32_t off, uint64_t val, int size)
                  wr32(hcca + HCCA_DONE_HEAD, 0);
              hc->reg[HcDoneHead / 4] = 0;
@@ -8142,7 +8153,7 @@ index 63bec1f..544447d 100644
              int n = usb_gamepad_report(pad, rep, (int)sizeof rep);
              if (n > len) n = len;
              if (n > 0 && guest_ptr(cbp, (uint32_t)n))
-@@ -704,6 +736,56 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
+@@ -704,6 +736,153 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
      return TD_CC_NOERROR;
  }
  
@@ -8196,10 +8207,128 @@ index 63bec1f..544447d 100644
 +    return 0;
 +}
 +
++/* Does the queue from HeadP reach TailP through NextTD links the driver has
++ * finished writing? The driver fills the old dummy TD, points its NextTD at a
++ * new dummy and then moves TailP there -- plain stores, which another AArch64
++ * core may see TailP-first. td_settled checks that a TD's words are stable,
++ * not that they are new: a NextTD still holding its last use (the done-queue
++ * link this controller wrote when it last retired that TD) is stable and
++ * wrong, and following it walks into descriptors the driver has retired,
++ * freed or reused -- even an ED, whose words then take a TD's write-backs.
++ * Every link must be a real descriptor that is not the ED itself, and the
++ * chain must end at TailP; otherwise the ED waits a pass (stores land within
++ * microseconds). Never forced. */
++static int td_chain_ok(OhciController *hc, uint32_t ed, uint32_t td, uint32_t tail, int say)
++{
++    static unsigned said;
++    uint32_t p = td;
++    int k;
++
++    __atomic_thread_fence(__ATOMIC_ACQUIRE);
++    for (k = 0; k < 64; k++) {
++        if (p == tail)
++            return 1;
++        if (p == ed || (p & 0xFu) || !guest_ok(p, 16))
++            break;
++        p = rd32(p + 8) & ED_PTR_MASK;
++    }
++    if (say && said++ < 20) {
++        fprintf(stderr, "  [OHCI%d] ED %08X: queue from %08X does not reach tail %08X (stopped at %08X):"
++                        " left for the next pass\n", hc->index, ed, td, tail, p);
++        fflush(stderr);
++    }
++    return 0;
++}
++
++/* The HeadP this controller last wrote to each ED (a few EDs: a pad's IN and
++ * OUT endpoints and the control pipe). */
++#define ED_NOTE_MAX 8
++static struct { uint32_t ed, head; } s_ed_note[ED_NOTE_MAX];
++
++static void ed_head_note(uint32_t ed, uint32_t head)
++{
++    int i, free_slot = -1;
++    for (i = 0; i < ED_NOTE_MAX; i++) {
++        if (s_ed_note[i].ed == ed) { s_ed_note[i].head = head; return; }
++        if (!s_ed_note[i].ed && free_slot < 0) free_slot = i;
++    }
++    i = free_slot >= 0 ? free_slot : (int)((ed >> 4) % ED_NOTE_MAX);
++    s_ed_note[i].ed = ed;
++    s_ed_note[i].head = head;
++}
++
++/* HeadP points at a TD whose NextTD is 0xFFFFFFFF: a TD the driver has FREED
++ * (XAPI's XPP marks a free TD that way -- Vol. 2 0x229416, V3 0x3A4D02:
++ * NextTD = -1, byte +0x1F = 0xFF, onto the free list). The driver never queues a freed TD; the
++ * HeadP is one this controller had already moved past, put back by the
++ * driver's completion path: after the completion callback has resubmitted the
++ * next request (moving TailP), it clears Halted with a plain read-modify-write
++ * of HeadP (Vol. 2 0x229C08, V3 0x3A54F4: `and [ed+8], ~1`). This controller, on another core,
++ * retired the new TD and advanced HeadP inside that load/store window; the
++ * driver's store restored the old HeadP, and the old TD was then freed when
++ * its completion was processed. Real hardware advances HeadP at most once a
++ * frame, after a bus transaction, so it practically never lands in that
++ * window; this thread services a TD microseconds after it is queued.
++ *
++ * Servicing the freed TD (what this file did before the chain check) put it
++ * on the done queue a second time: the driver freed it twice, its free list
++ * looped, and descriptors were handed out over live ones -- an ED rewritten
++ * as a TD, controls dead (STREETV3NX_WL0v3_.log). Instead HeadP goes back to
++ * what this controller last wrote, if that still leads to TailP; the halt bit
++ * is the driver's and is kept, the toggle carry is the controller's. */
++static uint32_t ed_head_restore(OhciController *hc, uint32_t ed, uint32_t head, uint32_t tail)
++{
++    static unsigned said;
++    uint32_t mine = 0, fixed;
++    int i;
++    for (i = 0; i < ED_NOTE_MAX; i++)
++        if (s_ed_note[i].ed == ed) { mine = s_ed_note[i].head; break; }
++    if (!mine || (mine & ED_PTR_MASK) == (head & ED_PTR_MASK)
++        || ((mine & ED_PTR_MASK) != tail
++            && (rd32((mine & ED_PTR_MASK) + 8) == 0xFFFFFFFFu
++                || !td_chain_ok(hc, ed, mine & ED_PTR_MASK, tail, 0)))) {
++        if (said++ < 20) {
++            fprintf(stderr, "  [OHCI%d] ED %08X: HeadP %08X is a freed TD and %08X does not lead to tail %08X;"
++                            " left alone\n", hc->index, ed, head, mine, tail);
++            fflush(stderr);
++        }
++        return head;
++    }
++    fixed = (mine & (ED_PTR_MASK | ED_HEAD_TOGGLE)) | (head & ED_HEAD_HALT);
++    wr32(ed + 8, fixed);
++    if (said++ < 40) {
++        fprintf(stderr, "  [OHCI%d] ED %08X: HeadP %08X pointed at a freed TD (the driver's halt-clear"
++                        " raced the controller); restored %08X\n", hc->index, ed, head, fixed);
++        fflush(stderr);
++    }
++    return fixed;
++}
++
  /* Walk the control list once. Returns 1 if anything completed. */
  /* Walk one list of endpoint descriptors, moving whatever is queued on each.
   *
-@@ -736,8 +818,11 @@ static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head)
+@@ -719,7 +898,7 @@ static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head)
+         uint32_t ed0  = rd32(ed);
+         uint32_t tail = rd32(ed + 4) & ED_PTR_MASK;
+         uint32_t head = rd32(ed + 8);
+-        int tguard = 0;
++        int tguard = 0, retired = 0;
+ 
+         if (s_trace) {
+             static unsigned n;
+@@ -732,12 +911,23 @@ static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head)
+         }
+         if (ed0 & ED_SKIP) { ed = rd32(ed + 12) & ED_PTR_MASK; continue; }
+         if (head & ED_HEAD_HALT) { ed = rd32(ed + 12) & ED_PTR_MASK; continue; }
++        if ((head & ED_PTR_MASK) != tail && guest_ok(head & ED_PTR_MASK, 16)
++            && rd32((head & ED_PTR_MASK) + 8) == 0xFFFFFFFFu)
++            head = ed_head_restore(hc, ed, head, tail);
++        if (head & ED_HEAD_HALT) { ed = rd32(ed + 12) & ED_PTR_MASK; continue; }
++        if ((head & ED_PTR_MASK) != tail && !td_chain_ok(hc, ed, head & ED_PTR_MASK, tail, 1)) {
++            ed = rd32(ed + 12) & ED_PTR_MASK;   /* not visible yet: next pass */
++            continue;
++        }
+ 
          while ((head & ED_PTR_MASK) != tail
              && guest_ok(head & ED_PTR_MASK, 16) && ++tguard < 64) {
              uint32_t td = head & ED_PTR_MASK;
@@ -8213,16 +8342,47 @@ index 63bec1f..544447d 100644
  
              /* Report the outcome where the driver reads it, then put the
               * descriptor on the done queue, newest first. */
-@@ -767,7 +852,7 @@ static void ohci_publish_done(OhciController *hc, uint32_t done_head)
+@@ -745,6 +935,7 @@ static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head)
+             wr32(td + 8, *done_head);
+             *done_head = td;
+             completed++;
++            retired++;
+ 
+             head = next | (head & ED_HEAD_TOGGLE);
+             if (cc != TD_CC_NOERROR) {
+@@ -752,7 +943,14 @@ static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head)
+                 break;
+             }
+         }
+-        wr32(ed + 8, head);
++        /* HeadP only when a TD was retired, as hardware does. Writing back
++         * the value read at the top of the walk on every pass put a stale
++         * HeadP over whatever the driver wrote in between -- an ED it was
++         * re-initialising or had freed and reused. */
++        if (retired) {
++            wr32(ed + 8, head);
++            ed_head_note(ed, head);
++        }
+         ed = rd32(ed + 12) & ED_PTR_MASK;
+     }
+ 
+@@ -764,10 +962,14 @@ static void ohci_publish_done(OhciController *hc, uint32_t done_head)
+ {
+     uint32_t hcca = hc->reg[HcHCCA / 4];
+ 
++    /* The TD write-backs (CC, CBP, the done links) before HccaDoneHead, and
++     * HccaDoneHead before WDH: the driver's DPC reads them on another core. */
++    __atomic_thread_fence(__ATOMIC_SEQ_CST);
      if (hcca)
          wr32(hcca + HCCA_DONE_HEAD, done_head);
      hc->reg[HcDoneHead / 4] = done_head;
 -    hc->reg[HcInterruptStatus / 4] |= INTR_WDH;
++    __atomic_thread_fence(__ATOMIC_SEQ_CST);
 +    reg_or(hc, HcInterruptStatus, INTR_WDH);
  }
  
  /* Both runners add to the caller's done queue rather than publishing their
-@@ -951,7 +1036,7 @@ static void ohci_raise(OhciController *hc, uint32_t source)
+@@ -951,7 +1153,7 @@ static void ohci_raise(OhciController *hc, uint32_t source)
      uint32_t enable = hc->reg[HcInterruptEnable / 4];
      int claimed;
  
@@ -8231,7 +8391,7 @@ index 63bec1f..544447d 100644
  
      if (!(enable & INTR_MIE) || !(enable & source))
          return;
-@@ -1034,8 +1119,26 @@ static void ohci_reset(OhciController *hc, uint32_t base, int index)
+@@ -1034,8 +1236,82 @@ static void ohci_reset(OhciController *hc, uint32_t base, int index)
   * the interrupt it has been waiting for. Repeat delivery and the transfer
   * lists come after that answer, not before it.
   */
@@ -8250,6 +8410,62 @@ index 63bec1f..544447d 100644
 +        SetEvent(s_irq_wake);
 +}
 +
++/* Called from the poll watchdog when a pad's report has not been requested for
++ * 500 ms (and again every 2 s, up to four times). Says what the periodic
++ * endpoints look like and tries the two releases that cannot hurt a driver
++ * that is working:
++ *  - a done queue in HcDoneHead with WDH clear: WDH again now, so the driver
++ *    retires it and re-arms the endpoint.
++ *  - otherwise, with SOF and FNO both enabled (the driver is waiting out a
++ *    frame count, e.g. an endpoint pause): a FrameNumberOverflow. The driver
++ *    then extends its 32-bit frame by 0x10000 (by 0x8000 if a real overflow
++ *    was already pending, which merges with it), which only ends frame waits
++ *    sooner. That releases a pause stuck on a frame it can never reach.
++ * A halted ED is left alone: clearing Halted is the driver's call, and doing
++ * it behind its back retires a TD twice. It is printed so a log shows it. */
++static void ohci_stall_heal(OhciController *hc, uint32_t enable, int say)
++{
++    uint32_t hcca = hc->reg[HcHCCA / 4];
++    uint32_t ists = __atomic_load_n(&hc->reg[HcInterruptStatus / 4], __ATOMIC_SEQ_CST);
++    uint32_t done = hc->reg[HcDoneHead / 4];
++    const char *act = "none";
++
++    if (done && !(ists & INTR_WDH)) {
++        reg_or(hc, HcInterruptStatus, INTR_WDH);
++        act = "WDH re-raised for an unannounced done queue";
++    } else if ((enable & INTR_SF) && (enable & INTR_FNO)) {
++        reg_or(hc, HcInterruptStatus, INTR_FNO);
++        act = "FNO raised to release a frame wait";
++    }
++    if (!say)
++        return;
++    fprintf(stderr, "  [OHCI%d] stall: frame %04X done head %08X hcca done %08X ctl %08X; action: %s",
++            hc->index, hc->reg[HcFmNumber / 4], done,
++            hcca ? rd32(hcca + HCCA_DONE_HEAD) : 0u, hc->reg[HcControl / 4], act);
++    if (hcca) {
++        uint32_t seen[8];
++        int nseen = 0, i;
++        unsigned slot;
++        for (slot = 0; slot < 32u; slot++) {
++            uint32_t ed = rd32(hcca + slot * 4u) & ED_PTR_MASK;
++            while (ed && guest_ok(ed, 16) && nseen < 8) {
++                for (i = 0; i < nseen && seen[i] != ed; i++) ;
++                if (i < nseen)
++                    break;
++                seen[nseen++] = ed;
++                if (rd32(ed) & 0x7FFu)          /* skip placeholder EDs */
++                    fprintf(stderr, " | ED %08X info=%08X%s head=%08X%s tail=%08X",
++                            ed, rd32(ed), (rd32(ed) & ED_SKIP) ? "(skip)" : "",
++                            rd32(ed + 8), (rd32(ed + 8) & ED_HEAD_HALT) ? "(halted)" : "",
++                            rd32(ed + 4));
++                ed = rd32(ed + 12) & ED_PTR_MASK;
++            }
++        }
++    }
++    fprintf(stderr, "\n");
++    fflush(stderr);
++}
++
  static DWORD WINAPI ohci_thread(LPVOID unused)
  {
 +#if defined(__SWITCH__)
@@ -8258,7 +8474,7 @@ index 63bec1f..544447d 100644
      /* This thread calls recompiled code, so it needs what any thread running
       * recompiled code needs: its own TIB. The guest register set is already
       * thread-local and the ISR gets a worker stack, but fs:[0] is the SEH
-@@ -1065,20 +1168,98 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1065,20 +1341,169 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
          g_fs_base = tib;
      }
  
@@ -8305,11 +8521,73 @@ index 63bec1f..544447d 100644
 +         * with what decides it (IRQL depth, a held-off interrupt, the ED). */
 +        {
 +            static unsigned long stalled_since[USB_GAMEPAD_MAX];
++            static unsigned long healed_at[USB_GAMEPAD_MAX];
++            static unsigned heals[USB_GAMEPAD_MAX];
++            /* Replug recovery: when the reconnect is due (0 = none pending),
++             * whether a recovery is waiting for its first report, and how
++             * many this run. Off unless RECOMP_USB_REPLUG=1: in STREETV3NX_AdsOC_.log the
++             * re-enumeration left the driver's thread at raised IRQL and the game
++             * frozen (and the endpoint it gave up on was only a reverted HeadP --
++             * see ed_head_restore). */
++            static unsigned long replug_at[USB_GAMEPAD_MAX];
++            static int replugged[USB_GAMEPAD_MAX], replugs, replug_on = -1;
 +            static int said;
 +            unsigned long now = (unsigned long)GetTickCount();
 +            int p;
++            if (replug_on < 0) {
++                const char *e = getenv("RECOMP_USB_REPLUG");
++                replug_on = e && *e == '1';
++            }
++            for (p = 0; p < USB_GAMEPAD_MAX && p < s_plugged_pads; p++) {
++                unsigned port = (first_port + (unsigned)p) % s_ndp;
++                uint32_t *ps = &hc->reg[(HcRhPortStatus1 + port * 4) / 4];
++                if (replug_at[p] && now - replug_at[p] < 0x80000000ul) {
++                    /* Half a second unplugged: the device arrives again and
++                     * the driver enumerates it as it did at boot. */
++                    replug_at[p] = 0;
++                    *ps |= PORT_CCS | PORT_CSC;
++                    reg_or(hc, HcInterruptStatus, INTR_RHSC);
++                    fprintf(stderr, "  [OHCI%d] stall recovery: pad %d plugged in again on root port %u\n",
++                            hc->index, p, port + 1);
++                    fflush(stderr);
++                }
++                if (replugged[p] && s_report_ms[p]) {
++                    replugged[p] = 0;
++                    fprintf(stderr, "  [OHCI%d] stall recovery: pad %d enumerated and polled again\n",
++                            hc->index, p);
++                    fflush(stderr);
++                }
++            }
 +            for (p = 0; p < USB_GAMEPAD_MAX; p++) {
 +                unsigned long t = s_report_ms[p];
++                if (stalled_since[p] && t == stalled_since[p] && replug_on && replugs < 8
++                    && p < s_plugged_pads && heals[p] && now - t >= 1500 && !replug_at[p]) {
++                    /* Still not asked 1.5 s on, after the done-queue / frame
++                     * releases: the driver's endpoint is gone (a freed or
++                     * overwritten ED -- 0x2090 read back as a TD, head = tail
++                     * = 0, in STREETV3NX_WL0v3_.log). Nothing the controller
++                     * can write into the driver's descriptors brings it back
++                     * safely, but a device removal does: the driver tears the
++                     * device down and enumerates it afresh, as for a real
++                     * pad pulled and pushed back in. */
++                    unsigned port = (first_port + (unsigned)p) % s_ndp;
++                    uint32_t *ps = &hc->reg[(HcRhPortStatus1 + port * 4) / 4];
++                    *ps = (*ps & ~(PORT_CCS | PORT_PES)) | PORT_CSC | PORT_PESC;
++                    usb_gamepad_reset(p);
++                    g_setup_pending_[p] = 0; g_ctrl_len_[p] = -1; g_ctrl_sent_[p] = 0;
++                    s_report_ms[p] = 0;
++                    reg_or(hc, HcInterruptStatus, INTR_RHSC);
++                    replug_at[p] = (now + 500ul) | 1ul;
++                    replugged[p] = 1;
++                    replugs++;
++                    stalled_since[p] = 0;
++                    heals[p] = 0;
++                    fprintf(stderr, "  [OHCI%d] stall recovery: pad %d not polled for %lu ms; unplugging it"
++                                    " from root port %u to re-enumerate (%d of 8)\n",
++                            hc->index, p, now - t, port + 1, replugs);
++                    fflush(stderr);
++                    continue;
++                }
 +                if (!t || !usb_gamepad_configured(p) || !(control & 0x04u)) {
 +                    stalled_since[p] = 0;
 +                    continue;
@@ -8325,6 +8603,15 @@ index 63bec1f..544447d 100644
 +                            xbox_IrqlDumpHolders();
 +                        fflush(stderr);
 +                    }
++                    ohci_stall_heal(hc, enable, said <= 40);
++                    healed_at[p] = now;
++                    heals[p] = 1;
++                } else if (stalled_since[p] && t == stalled_since[p] && !replug_on
++                           && now - healed_at[p] >= 2000 && heals[p] < 4) {
++                    /* Still stalled two seconds after the last attempt. */
++                    ohci_stall_heal(hc, enable, said++ < 40);
++                    healed_at[p] = now;
++                    heals[p]++;
 +                } else if (stalled_since[p] && t != stalled_since[p]) {
 +                    if (said++ < 40)
 +                        fprintf(stderr, "  [OHCI%d] pad %d reports requested again after %lu ms\n",
@@ -8360,7 +8647,7 @@ index 63bec1f..544447d 100644
              continue;
          }
          if (!(enable & INTR_MIE))
-@@ -1101,12 +1282,12 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1101,12 +1526,12 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
              unsigned port = pspec ? (unsigned)atoi(pspec) : 2u;
              if (port >= s_ndp) port = s_ndp - 1u;
              hc->reg[(HcRhPortStatus1 + port * 4) / 4] |= PORT_CCS | PORT_CSC;
@@ -8376,7 +8663,7 @@ index 63bec1f..544447d 100644
              fflush(stderr);
          }
  
-@@ -1119,7 +1300,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1119,7 +1544,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
              if (++settle > 50) {                 /* ~1 s after the last */
                  unsigned port = (first_port + (unsigned)s_plugged_pads) % s_ndp;
                  hc->reg[(HcRhPortStatus1 + port * 4) / 4] |= PORT_CCS | PORT_CSC;
@@ -8385,11 +8672,36 @@ index 63bec1f..544447d 100644
                  fprintf(stderr, "  [OHCI0] pad %d arriving on port %u%c",
                          s_plugged_pads + 1, port + 1, 10);
                  fflush(stderr);
-@@ -1151,7 +1332,33 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1144,14 +1569,55 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+          * moves. */
+         {
+             uint32_t hcca = hc->reg[HcHCCA / 4];
++            uint32_t prev = hc->reg[HcFmNumber / 4];
++            uint32_t next = (prev + OHCI_TICK_MS) & 0xFFFFu;
+ 
+-            hc->reg[HcFmNumber / 4] =
+-                (hc->reg[HcFmNumber / 4] + OHCI_TICK_MS) & 0xFFFFu;
++            hc->reg[HcFmNumber / 4] = next;
+             /* HccaFrameNumber is 16 bits at +0x80 with a pad above it that the
               * controller zeroes, so a dword write is what hardware does. */
              if (hcca)
-                 wr32(hcca + 0x80, hc->reg[HcFmNumber / 4]);
+-                wr32(hcca + 0x80, hc->reg[HcFmNumber / 4]);
 -            hc->reg[HcInterruptStatus / 4] |= INTR_SF;
++                wr32(hcca + 0x80, next);
++            /* FrameNumberOverflow: set whenever bit 15 of the frame number
++             * changes (OHCI 1.0a 7.1.4), after HccaFrameNumber is written.
++             * The Xbox driver's ISR extends the 16-bit number to 32 bits from
++             * it (Vol. 2: 0x2298D3, hp += 0x10000 - ((HccaFrameNumber ^ hp)
++             * & 0x8000); read back by 0x229938). It was never raised, so that
++             * 32-bit "frame" was the 16-bit one and fell back to 0 every 65536
++             * frames. An endpoint pause waits on SOF for an unsigned frame >=
++             * the frame it was taken + 1; one taken just before the wrap waits
++             * forever, the pad's interrupt endpoint stays skipped and its
++             * reports are never asked for again. In NBA Street V3 (same
++             * driver) that was the controls freezing on the last input ~15
++             * minutes into a match. */
++            if ((prev ^ next) & 0x8000u)
++                reg_or(hc, HcInterruptStatus, INTR_FNO);
 +            reg_or(hc, HcInterruptStatus, INTR_SF);
 +        }
 +
@@ -8420,7 +8732,7 @@ index 63bec1f..544447d 100644
          }
  
          /* Be the bus master. ControlListEnable in HcControl says the driver
-@@ -1236,6 +1443,15 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1236,6 +1702,15 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
           * guest's critical section; the pathological case costs a delay
           * instead of the device. */
          if (xbox_IrqlBlocksInterrupts() && ++held_off <= OHCI_IRQ_HOLDOFF) {
@@ -8436,7 +8748,7 @@ index 63bec1f..544447d 100644
              if (!held_off_warned) {
                  held_off_warned = 1;
                  fprintf(stderr, "  [OHCI%d] irq held off by guest IRQL "
-@@ -1251,7 +1467,11 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1251,7 +1726,11 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
                      "delivering anyway\n", hc->index, xbox_IrqlRaisedCount());
              fflush(stderr);
          }
@@ -8448,7 +8760,7 @@ index 63bec1f..544447d 100644
  
          /* A stuck source is one the handler never clears. Repeating the
           * same status value is not that.
-@@ -1268,11 +1488,17 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1268,11 +1747,17 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
           * register at all between one delivery and the next. */
          if (status == last_status && hc->ack_seq == last_ack) {
              if (++repeats > 200) {
@@ -8468,7 +8780,7 @@ index 63bec1f..544447d 100644
              }
          } else {
              last_status = status;
-@@ -1319,7 +1545,7 @@ void xbox_OhciInit(void)
+@@ -1319,7 +1804,7 @@ void xbox_OhciInit(void)
      ohci_reset(&s_hc[0], XBOX_OHCI0_BASE, 0);
      ohci_reset(&s_hc[1], XBOX_OHCI1_BASE, 1);
  
@@ -8478,10 +8790,20 @@ index 63bec1f..544447d 100644
       * as plain committed memory, so both blocks are made inaccessible here and
       * the title's VEH routes the faults back to xbox_OhciHandleMmio.
 diff --git a/src/usb/usb_gamepad.c b/src/usb/usb_gamepad.c
-index 63f9595..909509e 100644
+index 63f9595..1defc7e 100644
 --- a/src/usb/usb_gamepad.c
 +++ b/src/usb/usb_gamepad.c
-@@ -621,6 +621,61 @@ static void pad_auto_apply(int pad, uint8_t *out)
+@@ -56,6 +56,9 @@ static uint8_t s_configuration[USB_GAMEPAD_MAX];
+ 
+ uint8_t usb_gamepad_address(int pad) { return s_address[pad & 3]; }
+ int usb_gamepad_configured(int pad) { return s_configuration[pad & 3] != 0; }
++/* Back to the default address, unconfigured: the device was unplugged (the
++ * OHCI stall recovery) and will be enumerated again. */
++void usb_gamepad_reset(int pad) { s_address[pad & 3] = 0; s_configuration[pad & 3] = 0; }
+ 
+ /* ---- control transfers ------------------------------------------------- */
+ 
+@@ -621,6 +624,61 @@ static void pad_auto_apply(int pad, uint8_t *out)
              out[4 + j] = 0xFF;
  }
  
@@ -8543,7 +8865,7 @@ index 63f9595..909509e 100644
  int usb_gamepad_report(int pad, uint8_t *out, int max)
  {
      XBOX_INPUT_STATE state;
-@@ -677,6 +732,7 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+@@ -677,6 +735,7 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
          out[2] = synth;
          pad_script_apply(pad, out);
          pad_auto_apply(pad, out);
@@ -8551,13 +8873,25 @@ index 63f9595..909509e 100644
          return 20;
      }
  
-@@ -695,5 +751,6 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
+@@ -695,5 +754,6 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
      out[19] = (uint8_t)((g->sThumbRY >> 8) & 0xFF);
      pad_script_apply(pad, out);
      pad_auto_apply(pad, out);
 +    pad_log_edges(pad, out);
      return 20;
  }
+diff --git a/src/usb/usb_gamepad.h b/src/usb/usb_gamepad.h
+index 0a80ebb..85d5ed4 100644
+--- a/src/usb/usb_gamepad.h
++++ b/src/usb/usb_gamepad.h
+@@ -40,6 +40,7 @@ int usb_gamepad_report(int pad, uint8_t *out, int max);
+  * and whether it has been configured. */
+ uint8_t usb_gamepad_address(int pad);
+ int usb_gamepad_configured(int pad);
++void usb_gamepad_reset(int pad);
+ 
+ /* Press buttons from inside the process: one RECOMP_PAD_LIVE line
+  * ("a", "right:120", "p2-start"), scheduled after whatever is queued. Single
 diff --git a/src/video/CMakeLists.txt b/src/video/CMakeLists.txt
 index 4b8e73a..e4d57df 100644
 --- a/src/video/CMakeLists.txt
