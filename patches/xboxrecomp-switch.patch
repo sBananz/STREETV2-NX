@@ -8041,7 +8041,7 @@ index 4c1a32c..f86ffd4 100644
  }
  #endif
 diff --git a/src/usb/ohci.c b/src/usb/ohci.c
-index 63bec1f..9986ccb 100644
+index 63bec1f..544447d 100644
 --- a/src/usb/ohci.c
 +++ b/src/usb/ohci.c
 @@ -42,8 +42,10 @@ extern uint32_t xbox_GetConnectedInterrupt(uint32_t vector);
@@ -8142,7 +8142,78 @@ index 63bec1f..9986ccb 100644
              int n = usb_gamepad_report(pad, rep, (int)sizeof rep);
              if (n > len) n = len;
              if (n > 0 && guest_ptr(cbp, (uint32_t)n))
-@@ -767,7 +799,7 @@ static void ohci_publish_done(OhciController *hc, uint32_t done_head)
+@@ -704,6 +736,56 @@ static uint32_t ohci_do_td(OhciController *hc, uint32_t ed0, uint32_t td)
+     return TD_CC_NOERROR;
+ }
+ 
++/* Is this TD's content the driver's finished write? The driver fills the
++ * TD (CBP, BE, ...) and then moves the endpoint's TailP past it -- plain
++ * stores on x86, ordered there. Recompiled, they are plain AArch64 stores
++ * from another core, which may become visible to this thread in another
++ * order: the new TailP before the new CBP / BE. A TD serviced in that window
++ * moves the report to a stale buffer and writes back a CBP from its last
++ * use; NBA Street V3's XPP then computed the transfer length as ~0xFFFFF126
++ * (sub_003A54FD: TD length - (BE - CBP + 1), mod 4 KB) and its pad report
++ * copy ran over the whole address space at DPC level (7 s frozen, then a
++ * fault on 0xFD000001).
++ *
++ * So: an acquire fence after TailP, then the four words read twice a few
++ * microseconds apart (a store reaches the other cores in well under one),
++ * and they must agree and describe a buffer the controller can move (CBP 0,
++ * or BE >= CBP within two 4 KB pages: OHCI's limit). Otherwise the endpoint
++ * is left for the next pass (4 ms). A TD that fails three passes running is
++ * serviced as before, so nothing can be held off for good. */
++static int td_settled(OhciController *hc, uint32_t td)
++{
++    static uint32_t held_td;
++    static unsigned held_n, said;
++    uint32_t a[4], b[4];
++    int tries, k;
++
++    __atomic_thread_fence(__ATOMIC_ACQUIRE);
++    for (tries = 0; tries < 3; tries++) {
++        volatile unsigned spin;
++        for (k = 0; k < 4; k++) a[k] = rd32(td + 4u * (uint32_t)k);
++        for (spin = 0; spin < 2000u; spin++) { }
++        __atomic_thread_fence(__ATOMIC_SEQ_CST);
++        for (k = 0; k < 4; k++) b[k] = rd32(td + 4u * (uint32_t)k);
++        if (!memcmp(a, b, sizeof a)
++            && (a[1] == 0 || (a[3] >= a[1] && a[3] - a[1] < 0x2000u))) {
++            if (held_td == td) held_td = 0;
++            return 1;
++        }
++    }
++    if (held_td != td) { held_td = td; held_n = 0; }
++    if (++held_n >= 3) {
++        held_td = 0;
++        return 1;
++    }
++    if (said++ < 20) {
++        fprintf(stderr, "  [OHCI%d] TD %08X not settled (cbp=%08X be=%08X / %08X %08X): "
++                        "left for the next pass\n", hc->index, td, a[1], a[3], b[1], b[3]);
++        fflush(stderr);
++    }
++    return 0;
++}
++
+ /* Walk the control list once. Returns 1 if anything completed. */
+ /* Walk one list of endpoint descriptors, moving whatever is queued on each.
+  *
+@@ -736,8 +818,11 @@ static int ohci_walk_eds(OhciController *hc, uint32_t ed, uint32_t *done_head)
+         while ((head & ED_PTR_MASK) != tail
+             && guest_ok(head & ED_PTR_MASK, 16) && ++tguard < 64) {
+             uint32_t td = head & ED_PTR_MASK;
+-            uint32_t next = rd32(td + 8) & ED_PTR_MASK;
+-            uint32_t cc = ohci_do_td(hc, ed0, td);
++            uint32_t next, cc;
++            if (!td_settled(hc, td))
++                break;                      /* this endpoint waits a pass */
++            next = rd32(td + 8) & ED_PTR_MASK;
++            cc = ohci_do_td(hc, ed0, td);
+ 
+             /* Report the outcome where the driver reads it, then put the
+              * descriptor on the done queue, newest first. */
+@@ -767,7 +852,7 @@ static void ohci_publish_done(OhciController *hc, uint32_t done_head)
      if (hcca)
          wr32(hcca + HCCA_DONE_HEAD, done_head);
      hc->reg[HcDoneHead / 4] = done_head;
@@ -8151,7 +8222,7 @@ index 63bec1f..9986ccb 100644
  }
  
  /* Both runners add to the caller's done queue rather than publishing their
-@@ -951,7 +983,7 @@ static void ohci_raise(OhciController *hc, uint32_t source)
+@@ -951,7 +1036,7 @@ static void ohci_raise(OhciController *hc, uint32_t source)
      uint32_t enable = hc->reg[HcInterruptEnable / 4];
      int claimed;
  
@@ -8160,7 +8231,7 @@ index 63bec1f..9986ccb 100644
  
      if (!(enable & INTR_MIE) || !(enable & source))
          return;
-@@ -1034,8 +1066,26 @@ static void ohci_reset(OhciController *hc, uint32_t base, int index)
+@@ -1034,8 +1119,26 @@ static void ohci_reset(OhciController *hc, uint32_t base, int index)
   * the interrupt it has been waiting for. Repeat delivery and the transfer
   * lists come after that answer, not before it.
   */
@@ -8187,7 +8258,7 @@ index 63bec1f..9986ccb 100644
      /* This thread calls recompiled code, so it needs what any thread running
       * recompiled code needs: its own TIB. The guest register set is already
       * thread-local and the ISR gets a worker stack, but fs:[0] is the SEH
-@@ -1065,20 +1115,98 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1065,20 +1168,98 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
          g_fs_base = tib;
      }
  
@@ -8289,7 +8360,7 @@ index 63bec1f..9986ccb 100644
              continue;
          }
          if (!(enable & INTR_MIE))
-@@ -1101,12 +1229,12 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1101,12 +1282,12 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
              unsigned port = pspec ? (unsigned)atoi(pspec) : 2u;
              if (port >= s_ndp) port = s_ndp - 1u;
              hc->reg[(HcRhPortStatus1 + port * 4) / 4] |= PORT_CCS | PORT_CSC;
@@ -8305,7 +8376,7 @@ index 63bec1f..9986ccb 100644
              fflush(stderr);
          }
  
-@@ -1119,7 +1247,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1119,7 +1300,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
              if (++settle > 50) {                 /* ~1 s after the last */
                  unsigned port = (first_port + (unsigned)s_plugged_pads) % s_ndp;
                  hc->reg[(HcRhPortStatus1 + port * 4) / 4] |= PORT_CCS | PORT_CSC;
@@ -8314,7 +8385,7 @@ index 63bec1f..9986ccb 100644
                  fprintf(stderr, "  [OHCI0] pad %d arriving on port %u%c",
                          s_plugged_pads + 1, port + 1, 10);
                  fflush(stderr);
-@@ -1151,7 +1279,33 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1151,7 +1332,33 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
               * controller zeroes, so a dword write is what hardware does. */
              if (hcca)
                  wr32(hcca + 0x80, hc->reg[HcFmNumber / 4]);
@@ -8349,7 +8420,7 @@ index 63bec1f..9986ccb 100644
          }
  
          /* Be the bus master. ControlListEnable in HcControl says the driver
-@@ -1236,6 +1390,15 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1236,6 +1443,15 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
           * guest's critical section; the pathological case costs a delay
           * instead of the device. */
          if (xbox_IrqlBlocksInterrupts() && ++held_off <= OHCI_IRQ_HOLDOFF) {
@@ -8365,7 +8436,7 @@ index 63bec1f..9986ccb 100644
              if (!held_off_warned) {
                  held_off_warned = 1;
                  fprintf(stderr, "  [OHCI%d] irq held off by guest IRQL "
-@@ -1251,7 +1414,11 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1251,7 +1467,11 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
                      "delivering anyway\n", hc->index, xbox_IrqlRaisedCount());
              fflush(stderr);
          }
@@ -8377,7 +8448,7 @@ index 63bec1f..9986ccb 100644
  
          /* A stuck source is one the handler never clears. Repeating the
           * same status value is not that.
-@@ -1268,11 +1435,17 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
+@@ -1268,11 +1488,17 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
           * register at all between one delivery and the next. */
          if (status == last_status && hc->ack_seq == last_ack) {
              if (++repeats > 200) {
@@ -8397,7 +8468,7 @@ index 63bec1f..9986ccb 100644
              }
          } else {
              last_status = status;
-@@ -1319,7 +1492,7 @@ void xbox_OhciInit(void)
+@@ -1319,7 +1545,7 @@ void xbox_OhciInit(void)
      ohci_reset(&s_hc[0], XBOX_OHCI0_BASE, 0);
      ohci_reset(&s_hc[1], XBOX_OHCI1_BASE, 1);
  
