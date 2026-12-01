@@ -9875,7 +9875,7 @@ index 0000000..9c8fa7f
 +    fprintf(stderr, "  [FBWIN] %s\n", text ? text : "");
 +}
 diff --git a/templates/runtime/recomp_types.h b/templates/runtime/recomp_types.h
-index e2089b0..d200ff6 100644
+index e2089b0..be08fb2 100644
 --- a/templates/runtime/recomp_types.h
 +++ b/templates/runtime/recomp_types.h
 @@ -164,13 +164,30 @@ extern uint32_t g_xbox_code_hi;
@@ -9966,7 +9966,7 @@ index e2089b0..d200ff6 100644
   * WebAssembly: one 32-bit linear memory holds the host and the guest, so the
   * guest's 4 GB address space cannot be laid out 1:1 and aliased views (the
   * low-RAM mirrors, contiguous window, tiled aperture) cannot exist. A page
-@@ -424,13 +455,134 @@ void recomp_trace_esp(const char *name, const char *tag);
+@@ -424,13 +455,157 @@ void recomp_trace_esp(const char *name, const char *tag);
   * explicit (STn, tools/explicit_stores.py) so MEMn can be an rvalue here --
   * a store not rewritten is a compile error rather than an unchecked write.
   */
@@ -10045,6 +10045,29 @@ index e2089b0..d200ff6 100644
 + * the fast path, as before; the MMIO test moves behind it.
 + */
 +#define XBOX_IS_DEVRANGE(a) ((uint32_t)((uint32_t)(a) - 0xFD000000u) < 0x02000000u)
++/*
++ * LDAR / STLR fault on an address not aligned to the access size (an
++ * alignment fault whatever the memory type), where x86 just reads. A guest
++ * that misaligns an access into the device range -- NBA Street V3's runaway
++ * pad-report copy walked onto 0xFD000001 and killed the process -- gets a
++ * plain access with the same ordering from a fence instead.
++ */
++#define XBOX_DEV_LOAD(T, h) ({                                                \
++    T _v;                                                                     \
++    if (__builtin_expect(((uintptr_t)(h) & (sizeof(T) - 1)) != 0, 0)) {       \
++        __builtin_memcpy(&_v, (const void *)(h), sizeof _v);                  \
++        __atomic_thread_fence(__ATOMIC_ACQUIRE);                              \
++    } else                                                                    \
++        _v = __atomic_load_n((volatile T *)(h), __ATOMIC_ACQUIRE);            \
++    _v; })
++#define XBOX_DEV_STORE(T, h, v) do {                                          \
++    T _w = (T)(v);                                                            \
++    if (__builtin_expect(((uintptr_t)(h) & (sizeof(T) - 1)) != 0, 0)) {       \
++        __atomic_thread_fence(__ATOMIC_RELEASE);                              \
++        __builtin_memcpy((void *)(h), &_w, sizeof _w);                        \
++    } else                                                                    \
++        __atomic_store_n((volatile T *)(h), _w, __ATOMIC_RELEASE);            \
++} while (0)
 +#if defined(XBOX_FAST_RAM)
 +/* RAM first (one TST, then the plain access), the device range and the page
 + * map behind it. */
@@ -10053,7 +10076,7 @@ index e2089b0..d200ff6 100644
 +    if (__builtin_expect(XBOX_IS_DEVRANGE(a), 0)) {                           \
 +        if (XBOX_IS_MMIO(a))                                                  \
 +            return (T)xbox_mmio_read(a, bits / 8);                            \
-+        return __atomic_load_n((volatile T *)XBOX_PTR_MAPPED(a), __ATOMIC_ACQUIRE); \
++        return XBOX_DEV_LOAD(T, XBOX_PTR_MAPPED(a));                          \
 +    }                                                                         \
 +    return *(volatile T *)XBOX_PTR_MAPPED(a);                                 \
 +}                                                                             \
@@ -10062,7 +10085,7 @@ index e2089b0..d200ff6 100644
 +        if (XBOX_IS_MMIO(a))                                                  \
 +            xbox_mmio_write(a, (uint32_t)v, bits / 8);                        \
 +        else                                                                  \
-+            __atomic_store_n((volatile T *)XBOX_PTR_MAPPED(a), v, __ATOMIC_RELEASE); \
++            XBOX_DEV_STORE(T, XBOX_PTR_MAPPED(a), v);                         \
 +    } else                                                                    \
 +        *(volatile T *)XBOX_PTR_MAPPED(a) = v;                                \
 +}                                                                             \
@@ -10083,7 +10106,7 @@ index e2089b0..d200ff6 100644
 +    if (__builtin_expect(XBOX_IS_DEVRANGE(a), 0)) {                           \
 +        if (XBOX_IS_MMIO(a))                                                  \
 +            return (T)xbox_mmio_read(a, bits / 8);                            \
-+        return __atomic_load_n((volatile T *)XBOX_PTR(a), __ATOMIC_ACQUIRE);  \
++        return XBOX_DEV_LOAD(T, XBOX_PTR(a));                                 \
 +    }                                                                         \
 +    return *(volatile T *)XBOX_PTR(a);                                        \
 +}                                                                             \
@@ -10092,7 +10115,7 @@ index e2089b0..d200ff6 100644
 +        if (XBOX_IS_MMIO(a))                                                  \
 +            xbox_mmio_write(a, (uint32_t)v, bits / 8);                        \
 +        else                                                                  \
-+            __atomic_store_n((volatile T *)XBOX_PTR(a), v, __ATOMIC_RELEASE); \
++            XBOX_DEV_STORE(T, XBOX_PTR(a), v);                                \
 +    } else                                                                    \
 +        *(volatile T *)XBOX_PTR(a) = v;                                       \
 +}
@@ -10101,7 +10124,7 @@ index e2089b0..d200ff6 100644
  #define RECOMP_LDST(bits, T)                                                  \
  static inline T recomp_ld##bits(uint32_t a) {                                 \
      if (__builtin_expect(XBOX_IS_MMIO(a), 0))                                 \
-@@ -443,6 +595,7 @@ static inline void recomp_st##bits(uint32_t a, T v) {                         \
+@@ -443,6 +618,7 @@ static inline void recomp_st##bits(uint32_t a, T v) {                         \
      else                                                                      \
          *(volatile T *)XBOX_PTR(a) = v;                                       \
  }
@@ -10109,7 +10132,7 @@ index e2089b0..d200ff6 100644
  RECOMP_LDST(8, uint8_t)
  RECOMP_LDST(16, uint16_t)
  RECOMP_LDST(32, uint32_t)
-@@ -480,7 +633,7 @@ RECOMP_LDST(32, uint32_t)
+@@ -480,7 +656,7 @@ RECOMP_LDST(32, uint32_t)
  #define ST16(addr, v) ((void)(MEM16(addr) = (uint16_t)(v)))
  #define ST32(addr, v) ((void)(MEM32(addr) = (uint32_t)(v)))
  #define ST64(addr, v) ((void)(SMEM64(addr) = (int64_t)(v)))
@@ -10118,7 +10141,7 @@ index e2089b0..d200ff6 100644
  
  /** Float/double memory access. */
  #define MEMF(addr)   (*(volatile float    *)XBOX_PTR(addr))
-@@ -516,8 +669,10 @@ typedef union RecompXmm {
+@@ -516,8 +692,10 @@ typedef union RecompXmm {
  } RecompXmm;
  #endif
  
@@ -10129,7 +10152,7 @@ index e2089b0..d200ff6 100644
  
  /* -- construction -- */
  
-@@ -1172,8 +1327,13 @@ extern volatile uint64_t g_icall_guard_misses;
+@@ -1172,8 +1350,13 @@ extern volatile uint64_t g_icall_guard_misses;
  /* Preemption point at every loop head (emitted by tools/recomp). Counts
   * iterations per thread and, every RECOMP_LOOP_QUANTUM of them, lets other
   * guest threads have the guest CPU when the lock is on (kernel_bridge.c). */
@@ -10143,7 +10166,7 @@ index e2089b0..d200ff6 100644
  #define RECOMP_LOOP_YIELD() do { if (--g_loop_budget < 0) recomp_loop_yield(); } while (0)
  
  /* ================================================================
-@@ -1226,8 +1386,10 @@ typedef union RecompMmx {
+@@ -1226,8 +1409,10 @@ typedef union RecompMmx {
  } RecompMmx;
  #endif
  

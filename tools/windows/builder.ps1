@@ -60,13 +60,13 @@ function Test-Toolkit {
         (Test-Path $x) -and [bool](Select-String -LiteralPath $x -Pattern "SET_TEXTURE_CONTROL0" -SimpleMatch -Quiet) -and
         (Test-ToolkitCurrent)
 }
-# This release's toolkit changes (v1.2.3: the OHCI controller services a
-# transfer descriptor only once the game has finished writing it). A
+# This release's toolkit changes (v1.2.4: a misaligned access to the
+# graphics / device registers no longer crashes the runtime). A
 # toolkit from an earlier release fails this, so Build asks for Install /
 # check, which updates it (scripts/setup.sh, patches/previous/).
 function Test-ToolkitCurrent {
-    $c = Join-Path $Toolkit "src\usb\ohci.c"
-    (Test-Path $c) -and [bool](Select-String -LiteralPath $c -Pattern "td_settled(hc, td)" -SimpleMatch -Quiet)
+    $c = Join-Path $Toolkit "templates\runtime\recomp_types.h"
+    (Test-Path $c) -and [bool](Select-String -LiteralPath $c -Pattern "XBOX_DEV_LOAD" -SimpleMatch -Quiet)
 }
 function Test-Nro { Test-Path $Nro }
 
